@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bluebikes Network Analysis</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="app-header">
+    <h1>Bluebikes Network Analysis</h1>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <section class="panel">
+        <h2 class="panel-title">View</h2>
+        <div class="tabs" id="overlay-tabs">
+          <button data-overlay="explore">Explore</button>
+          <button data-overlay="network">Network</button>
+          <button data-overlay="voronoi">Voronoi</button>
+          <button data-overlay="playback">Playback</button>
+        </div>
+      </section>
+
+      <section class="panel" id="controls"></section>
+    </aside>
+
+    <div class="map-wrap">
+      <div id="map"></div>
+    </div>
+  </main>
+
+  <!-- Libraries -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+
+  <!-- Data -->
+  <script src="js/api.js"></script>
+
+  <!-- Overlays: each registers itself as BB.overlays.<name> -->
+  <script src="js/overlays/explore.js"></script>
+  <script src="js/overlays/network.js"></script>
+  <script src="js/overlays/voronoi.js"></script>
+  <script src="js/overlays/playback.js"></script>
+
+  <!-- App shell (last) -->
+  <script src="js/main.js"></script>
+</body>
+</html>
