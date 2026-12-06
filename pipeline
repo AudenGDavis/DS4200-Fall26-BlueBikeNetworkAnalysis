@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+PYTHON=${PYTHON:-python3}
+
+case "${1-}" in
+    manual|--manual)
+        if [ "$#" -gt 1 ]; then
+            echo "Usage: ./pipeline manual" >&2
+            exit 2
+        fi
+        cat "$SCRIPT_DIR/MANUAL.md"
+        exit 0
+        ;;
+esac
+
+exec "$PYTHON" "$SCRIPT_DIR/scripts/data_pipeline.py" "$@"
