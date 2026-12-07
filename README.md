@@ -3,7 +3,7 @@
 The goal if this project is to analyze Bluebikes rides in the Boston area. The is made possible by the enormous public dataset of all bluebike rides going back more than a decade. The project contains a dashboard that allows the users to analyize the data in many helpful and interesting ways, primary as overlays 
 - **Explore Overlay:** users can see station locations sized by ride activity and colored by recorded winter activity share. Winter ride activity is an indicator of seasonality, not an official station operating calendar.
 - **Network Overlay:** Shows one connection per station pair, combining rides in both directions. Set a minimum ride-count threshold to control which connections render; line width scales with total traffic.
-- **Voronoi Overlay**: Users can see the different regions of coverage for each stations using a Voronoi Diagram overlay.
+- **Voronoi Overlay**: Partitions the current map view into regions nearest to each station, merges records within 70 meters, and colors cells by recorded trip volume.
 - **Ride Playback Overlay:** Users can query a timeframe of rides and play back the rides as traveling dots on the city map.
 
 ## The Data

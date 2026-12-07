@@ -100,13 +100,15 @@ body { display: flex; flex-direction: column; }
   gap: 8px;
   font-size: 13px;
 }
-.explore-legend {
+.explore-legend,
+.voronoi-legend {
   display: grid;
   gap: 4px;
   color: var(--text-secondary);
   font-size: 12px;
 }
-.explore-legend p { margin: 0; }
+.explore-legend p,
+.voronoi-legend p { margin: 0; }
 .seasonality-gradient {
   height: 10px;
   border-radius: 5px;
@@ -125,6 +127,21 @@ body { display: flex; flex-direction: column; }
   font-size: 12px;
 }
 .explore-status.is-error { color: #b42318; }
+.voronoi-gradient {
+  height: 10px;
+  border-radius: 5px;
+}
+.voronoi-scale-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+}
+.voronoi-status {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.voronoi-status.is-error { color: #b42318; }
 .network-controls {
   display: grid;
   gap: 8px;
