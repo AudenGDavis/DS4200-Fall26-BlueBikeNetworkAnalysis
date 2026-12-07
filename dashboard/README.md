@@ -1,26 +1,28 @@
 # Dashboard
 
-Static website: `index.html` links the CSS and JavaScript files. The map uses
-Leaflet, and D3 is loaded for the visualizations. No server or build step.
+Static website with no build step or local server. Open `index.html` in a
+browser with an internet connection for the Leaflet libraries, map tiles, and
+web fonts.
 
-Open `dashboard/index.html` in a browser (needs an internet connection for
-the map tiles and libraries).
+The Stations view uses `data/stations-2017.js`, a 330-station inventory from
+July 2017. It supports station search, district and public-station filters,
+dock-capacity summaries, and selecting a station from the list or map. The
+inventory does not contain ride volumes or current station status, so the
+Connections, Coverage, and Playback views remain disabled until ride data is
+prepared and connected.
 
-## Layout
+## Structure
 
 ```
 dashboard/
-  index.html              page shell and <script> tags
-  css/style.css
-  js/api.js               data access (placeholder)
-  js/main.js              map setup and tab switching
-  js/overlays/
-    explore.js            placeholder
-    network.js            placeholder
-    voronoi.js            placeholder
-    playback.js           placeholder
+  index.html              page shell and script loading order
+  data/stations-2017.js   historical station inventory
+  css/style.css           responsive layout and map styling
+  js/api.js               station data access
+  js/main.js              map setup and view switching
+  js/overlays/            analysis views
 ```
 
-Each overlay registers itself as `BB.overlays.<name>` with `enable(ctx)` and
-`disable(ctx)`. `ctx.map` is the Leaflet map and `ctx.controls` is the sidebar
-area for that overlay's controls.
+Each view registers as `BB.overlays.<name>` with `enable(ctx)` and
+`disable(ctx)`. `ctx.map` is the Leaflet map, `ctx.controls` is the sidebar
+control area, and `ctx.api` provides access to dashboard data.

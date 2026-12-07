@@ -3,33 +3,68 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Bluebikes Network Analysis</title>
+  <meta name="theme-color" content="#f2f4ef">
+  <title>Bluebikes Station Atlas</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
   <header class="app-header">
-    <h1>Bluebikes Network Analysis</h1>
+    <div class="brand-block">
+      <div class="brand-mark" aria-hidden="true">B</div>
+      <div>
+        <p class="app-kicker">BLUEBIKES / BOSTON</p>
+        <h1>Station atlas</h1>
+      </div>
+    </div>
+    <div class="header-snapshot"><span class="snapshot-dot"></span>HISTORICAL INVENTORY <strong>JUL 2017</strong></div>
   </header>
 
   <main class="layout">
-    <aside class="sidebar">
-      <section class="panel">
-        <h2 class="panel-title">View</h2>
-        <div class="tabs" id="overlay-tabs">
-          <button data-overlay="explore">Explore</button>
-          <button data-overlay="network">Network</button>
-          <button data-overlay="voronoi">Voronoi</button>
-          <button data-overlay="playback">Playback</button>
-        </div>
+    <aside class="sidebar" aria-label="Station explorer">
+      <section class="sidebar-intro">
+        <p class="section-kicker">STATION INVENTORY</p>
+        <h2>Explore the system</h2>
+        <p>Historic station locations across the Boston-area network.</p>
       </section>
 
-      <section class="panel" id="controls"></section>
+      <nav class="view-nav" id="overlay-tabs" aria-label="Analysis views" role="tablist">
+        <button type="button" data-overlay="explore" role="tab" aria-selected="true">Stations</button>
+        <button type="button" data-overlay="network" role="tab" aria-selected="false" disabled title="Ride connection data is not loaded">Connections</button>
+        <button type="button" data-overlay="voronoi" role="tab" aria-selected="false" disabled title="Ride and current station data is not loaded">Coverage</button>
+        <button type="button" data-overlay="playback" role="tab" aria-selected="false" disabled title="Ride-level data is not loaded">Playback</button>
+      </nav>
+
+      <section class="controls" id="controls" aria-label="Station filters"></section>
+
+      <p class="data-note">This view shows a July 2017 station snapshot, not current station status or ride volume.</p>
     </aside>
 
-    <div class="map-wrap">
-      <div id="map"></div>
-    </div>
+    <section class="map-wrap" aria-label="Station map">
+      <div class="map-heading">
+        <div>
+          <p class="section-kicker">BOSTON AREA</p>
+          <h2>Station distribution</h2>
+        </div>
+      </div>
+      <span class="map-date">SNAPSHOT <strong>2017</strong></span>
+      <div id="map" aria-label="Map of historic Bluebikes stations"></div>
+      <aside class="map-legend" aria-label="Map legend">
+        <p class="legend-title">DISTRICT</p>
+        <div class="legend-districts">
+          <span><i class="swatch boston"></i>Boston</span>
+          <span><i class="swatch cambridge"></i>Cambridge</span>
+          <span><i class="swatch somerville"></i>Somerville</span>
+          <span><i class="swatch brookline"></i>Brookline</span>
+          <span><i class="swatch everett"></i>Everett</span>
+        </div>
+        <div class="legend-size"><span class="size-dot small"></span><span class="size-dot large"></span><span>Circle size = dock capacity</span></div>
+      </aside>
+      <p class="map-source">Source: Hubway station inventory, July 2017</p>
+    </section>
   </main>
 
   <!-- Libraries -->
@@ -37,6 +72,7 @@
   <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
 
   <!-- Data -->
+  <script src="data/stations-2017.js"></script>
   <script src="js/api.js"></script>
 
   <!-- Overlays: each registers itself as BB.overlays.<name> -->

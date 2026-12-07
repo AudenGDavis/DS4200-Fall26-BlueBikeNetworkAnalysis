@@ -4,10 +4,10 @@
 
 (function () {
   const map = L.map("map").setView([42.36, -71.08], 13);
-  L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
     attribution:
-      '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/">CARTO</a>',
-    subdomains: "abcd",
+      '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
+    subdomains: "abc",
     maxZoom: 19,
   }).addTo(map);
 
@@ -23,6 +23,7 @@
     if (active) active.disable(ctx);
     ctx.controls.innerHTML = "";
     active = BB.overlays[name];
+    if (!active) return;
     document.querySelectorAll("#overlay-tabs button").forEach((b) =>
       b.setAttribute("aria-selected", String(b.dataset.overlay === name)));
     active.enable(ctx);
@@ -31,5 +32,6 @@
   document.querySelectorAll("#overlay-tabs button").forEach((b) =>
     b.addEventListener("click", () => activate(b.dataset.overlay)));
 
+  window.addEventListener("resize", () => map.invalidateSize());
   activate("explore");
 })();
