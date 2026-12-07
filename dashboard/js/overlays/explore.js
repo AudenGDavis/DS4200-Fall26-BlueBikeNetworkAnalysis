@@ -2,9 +2,9 @@ window.BB = window.BB || {};
 BB.overlays = BB.overlays || {};
 
 const exploreSettings = {
-  size: true,
-  winterColor: true,
-  mergeDuplicates: true,
+  size: false,
+  winterColor: false,
+  mergeDuplicates: false,
 };
 const exploreInstances = new WeakMap();
 const defaultStationColor = "#257de0";
