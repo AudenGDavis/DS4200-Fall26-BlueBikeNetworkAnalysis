@@ -24,6 +24,20 @@
         </div>
       </section>
 
+      <section class="panel">
+        <h2 class="panel-title">Local data server</h2>
+        <form id="server-connection-form">
+          <label for="server-port">Port</label>
+          <div class="server-connection-row">
+            <input id="server-port" name="port" type="number" min="1" max="65535" required>
+            <button type="submit">Connect</button>
+          </div>
+          <p id="server-status" class="server-status" role="status" aria-live="polite">
+            Not connected
+          </p>
+        </form>
+      </section>
+
       <section class="panel" id="controls"></section>
     </aside>
 

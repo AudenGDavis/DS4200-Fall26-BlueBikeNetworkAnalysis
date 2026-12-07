@@ -68,5 +68,35 @@ body { display: flex; flex-direction: column; }
   color: #fff;
 }
 
+.server-connection-row {
+  display: flex;
+  gap: 6px;
+}
+.server-connection-row input {
+  min-width: 0;
+  width: 100%;
+  font: inherit;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.server-connection-row button {
+  font: inherit;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+}
+.server-connection-row button:disabled { cursor: wait; opacity: 0.6; }
+.server-status {
+  min-height: 1.25em;
+  margin: 8px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.server-status.is-connected { color: #187447; }
+.server-status.is-error { color: #b42318; }
+
 .map-wrap { position: relative; min-height: 0; }
 #map { position: absolute; inset: 0; }

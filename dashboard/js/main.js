@@ -3,6 +3,36 @@
 // enable(ctx) and disable(ctx). Loaded last, after the overlay scripts.
 
 (function () {
+  const portInput = document.getElementById("server-port");
+  const connectionForm = document.getElementById("server-connection-form");
+  const connectionButton = connectionForm.querySelector('button[type="submit"]');
+  const serverStatus = document.getElementById("server-status");
+  portInput.value = window.location.port || "8000";
+
+  async function connectToServer() {
+    const port = Number(portInput.value);
+    serverStatus.className = "server-status";
+    serverStatus.textContent = "Connecting...";
+    connectionButton.disabled = true;
+    try {
+      await BB.api.connectToServer(port);
+      serverStatus.classList.add("is-connected");
+      serverStatus.textContent = `Connected to localhost:${port}`;
+    } catch (error) {
+      console.error("Could not connect to the local data server.", error);
+      serverStatus.classList.add("is-error");
+      serverStatus.textContent = error.message;
+    } finally {
+      connectionButton.disabled = false;
+    }
+  }
+
+  connectionForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    connectToServer();
+  });
+  connectToServer();
+
   async function start() {
     let apiKey;
     try {
