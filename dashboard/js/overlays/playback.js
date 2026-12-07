@@ -17,7 +17,7 @@ BB.overlays.playback = {
 
   enable(ctx) {
     this.layer = L.layerGroup().addTo(ctx.map);
-    this.clock = 7 * 3600;
+    this.clock = 7.5 * 3600;
     this.playing = false;
     this.speed = this.speeds[1].secondsPerSecond;
     this.frame = null;
@@ -38,7 +38,7 @@ BB.overlays.playback = {
       },
       kicker: "RIDES IN MOTION",
       title: "Playback",
-      date: { label: "CLOCK", value: "07:00" },
+      date: { label: "CLOCK", value: "07:30" },
       legend,
       source: "Source: Bluebikes trip data (random sample per month)",
       note: "",
@@ -74,6 +74,8 @@ BB.overlays.playback = {
       this.draw(ctx);
     });
     this.load(ctx, ctx.state.monthIndex);
+    // Most rides happen in the Boston-Cambridge core.
+    ctx.map.setView([42.357, -71.085], 13);
   },
 
   disable(ctx) {
@@ -115,8 +117,9 @@ BB.overlays.playback = {
 
     ctx.controls.querySelector("#play-total").textContent = BB.format.number(this.rides.length);
     this.renderHours(ctx);
-    document.getElementById("data-note").textContent =
-      `${BB.format.number(this.rides.length)} of ${BB.format.number(month.rides)} rides in ${BB.format.month(month.key)}, chosen at random from rides with start and end coordinates. `
+    document.getElementById("data-note").textContent = !this.rides.length
+      ? `No rides to play for ${BB.format.month(month.key)}: trip files before 2015 do not record station coordinates, so there is nothing to place on the map.`
+      : `${BB.format.number(this.rides.length)} of ${BB.format.number(month.rides)} rides in ${BB.format.month(month.key)}, chosen at random from rides with start and end coordinates. `
       + "All days in the month share one clock, so the dots show a typical day's rhythm, not one date.";
     this.draw(ctx);
   },

@@ -44,13 +44,14 @@ BB.api = {
       playbackByMonth[month].push({ startedAt, startLat, startLng, endLat, endLng, riderType, duration });
     });
 
-    // A month with a tiny fraction of its neighbors' rides has no source file
-    // of its own; its rides are spillover from adjacent files (e.g. a ride
-    // starting just before midnight on the last day of the month).
+    // A month with under 1% of its neighbors' rides has no source file of its
+    // own; its rides are spillover from adjacent files (rides that started
+    // just before midnight at a month boundary). Genuinely quiet months, such
+    // as the July 2011 launch or early Hubway winters, sit well above 1%.
     const months = data.months.map((month, index) => {
       const nearby = data.months.slice(Math.max(0, index - 6), index + 7).map((m) => m.rides);
       const typical = d3.median(nearby) || 0;
-      return { ...month, partial: month.rides < typical * 0.1 };
+      return { ...month, partial: month.rides < typical * 0.01 };
     });
 
     this._rides = { meta: data.meta, months, stationsById, flowsByMonth, playbackByMonth };
