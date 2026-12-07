@@ -3,12 +3,26 @@
 // enable(ctx) and disable(ctx). Loaded last, after the overlay scripts.
 
 (function () {
-  const map = L.map("map", { preferCanvas: true }).setView([42.36, -71.08], 13);
-  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    attribution:
-      '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
-    subdomains: "abc",
-    maxZoom: 19,
+  const map = L.map("map", { preferCanvas: true, zoomControl: false, maxZoom: 16 })
+    .setView([42.36, -71.08], 13);
+  // Zoom buttons sit top right, below the date badge, clear of the heading card.
+  L.control.zoom({ position: "topright" }).addTo(map);
+
+  // A neutral gray basemap so the only color on the map is the data encoding.
+  // Labels come from a separate, muted layer: place names only, no shields.
+  // Labels sit above the base tiles but below the data layers (z-index 400).
+  map.createPane("labels").style.zIndex = 250;
+  map.getPane("labels").style.pointerEvents = "none";
+  const esri = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas";
+  const attribution = "Basemap &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors";
+  L.tileLayer(`${esri}/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}`, {
+    attribution,
+    maxZoom: 16,
+  }).addTo(map);
+  L.tileLayer(`${esri}/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, {
+    maxZoom: 16,
+    opacity: 0.55,
+    pane: "labels",
   }).addTo(map);
 
   const byId = (id) => document.getElementById(id);

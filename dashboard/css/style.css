@@ -230,7 +230,12 @@ button { color: inherit; }
 .size-dot.small { width: 8px; height: 8px; }
 .size-dot.large { width: 14px; height: 14px; }
 .map-source { position: absolute; z-index: 400; right: 12px; bottom: 8px; margin: 0; padding: 3px 6px; background: rgb(251 252 248 / 90%); color: #59665f; font-size: 9px; pointer-events: none; }
-.leaflet-container { font-family: var(--sans); }
+.leaflet-container { font-family: var(--sans); background: #e9ebe8; }
+/* Zoom buttons: top right, below the date badge, clear of the heading card. */
+.leaflet-top.leaflet-right { margin-top: 62px; margin-right: 10px; }
+.leaflet-bar { border: 0 !important; box-shadow: 0 2px 10px rgb(28 48 40 / 12%) !important; }
+.leaflet-bar a { width: 32px !important; height: 32px !important; border-bottom-color: var(--line) !important; background: rgb(251 252 248 / 96%); color: var(--ink); line-height: 30px !important; }
+.leaflet-bar a:hover { background: #fff; color: var(--green); }
 .leaflet-tooltip { border: 0; border-radius: 2px; box-shadow: 0 2px 8px rgb(28 48 40 / 18%); color: var(--ink); font-size: 12px; }
 
 /* Ride views: shared month control */
@@ -329,6 +334,7 @@ button { color: inherit; }
   .data-note { margin: 12px 18px 14px; }
   .map-heading { top: 12px; left: 12px; padding: 9px 11px; }
   .map-date { top: 12px; right: 12px; padding: 7px; font-size: 8px; }
+  .leaflet-top.leaflet-right { margin-top: 46px; margin-right: 2px; }
   .map-legend { bottom: 13px; left: 12px; width: min(285px, calc(100% - 24px)); padding: 9px 11px; }
   .map-source { right: 8px; bottom: 6px; max-width: 38%; font-size: 8px; text-align: right; }
 }

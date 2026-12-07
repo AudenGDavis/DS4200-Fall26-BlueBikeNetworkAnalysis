@@ -1,8 +1,17 @@
 # Dashboard
 
-Static website with no build step or local server. Open `index.html` in a
-browser with an internet connection for the Leaflet libraries, map tiles, and
-web fonts.
+Static website with no build step. Serve it locally and open it in a browser
+(from the repository root):
+
+```
+py scripts/serve_dashboard.py
+```
+
+This serves `dashboard/` at http://localhost:8000 and opens a browser tab;
+stop it with Ctrl+C. Opening `index.html` directly from disk does not work for
+the map: OpenStreetMap's tile servers refuse requests without a Referer, which
+`file://` pages do not send. An internet connection is needed for the Leaflet
+and d3 libraries, map tiles, and web fonts.
 
 The Stations view uses `data/stations-2017.js`, a 330-station inventory from
 July 2017. It supports station search, district and public-station filters,
@@ -12,7 +21,7 @@ The ride views read `data/rides.js`, which is built from the trip archives in
 `data/` (from the repository root):
 
 ```
-py scripts/data_pipeline.py dashboard-data --overwrite
+py scripts/data_pipeline.py dashboard-data --sample-size 1000 --overwrite
 ```
 
 Without that file the page still works, with only the Stations view enabled.
@@ -25,8 +34,8 @@ slider, and previous/next buttons), and the chosen month carries across views.
   keeps the top 500 connections per month (`--edge-limit`).
 - **Coverage**: a Voronoi cell for every station with at least one ride that
   month, clipped to 800 m, shaded by ride starts, ride ends, or starts per km².
-- **Playback**: a random sample of the month's rides (200 by default,
-  `--sample-size`) replayed on one 24-hour clock. Dots travel in a straight
+- **Playback**: a random sample of the month's rides (`--sample-size`; the
+  checked-in file uses 1000, the command default is 200) replayed on one 24-hour clock. Dots travel in a straight
   line from start to end over each ride's duration; routes are not recorded.
 
 Station locations in the ride views are averages of the coordinates recorded on
