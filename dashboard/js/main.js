@@ -1,4 +1,4 @@
-// App shell: creates the map and switches between overlay tabs.
+// App shell: creates the map and toggles overlays independently.
 // Each overlay file registers itself as BB.overlays.<name> with
 // enable(ctx) and disable(ctx). Loaded last, after the overlay scripts.
 
@@ -57,27 +57,60 @@
       }
     ).addTo(map);
 
-    const ctx = {
+    const baseCtx = {
       map,
       api: BB.api,
-      controls: document.getElementById("controls"),
     };
 
-    let active = null;
+    const activeOverlays = new Map();
 
-    function activate(name) {
-      if (active) active.disable(ctx);
-      ctx.controls.innerHTML = "";
-      active = BB.overlays[name];
-      document.querySelectorAll("#overlay-tabs button").forEach((b) =>
-        b.setAttribute("aria-selected", String(b.dataset.overlay === name)));
-      active.enable(ctx);
+    function toggleOverlay(button) {
+      const name = button.dataset.overlay;
+      const controls = document.getElementById(`${name}-menu`);
+      const active = activeOverlays.get(name);
+
+      if (active) {
+        active.overlay.disable(active.ctx);
+        controls.hidden = true;
+        controls.replaceChildren();
+        activeOverlays.delete(name);
+        button.setAttribute("aria-pressed", "false");
+        button.setAttribute("aria-expanded", "false");
+        return;
+      }
+
+      const overlay = BB.overlays[name];
+      if (!overlay) {
+        throw new Error(`Unknown overlay: ${name}`);
+      }
+
+      const ctx = { ...baseCtx, controls };
+      controls.hidden = false;
+      try {
+        overlay.enable(ctx);
+      } catch (error) {
+        controls.hidden = true;
+        controls.replaceChildren();
+        throw error;
+      }
+      activeOverlays.set(name, { overlay, ctx });
+      button.setAttribute("aria-pressed", "true");
+      button.setAttribute("aria-expanded", "true");
     }
 
-    document.querySelectorAll("#overlay-tabs button").forEach((b) =>
-      b.addEventListener("click", () => activate(b.dataset.overlay)));
+    document.querySelectorAll("#overlay-tabs button").forEach((button) => {
+      button.addEventListener("click", () => toggleOverlay(button));
+    });
 
-    activate("explore");
+    document.querySelectorAll("#overlay-tabs button").forEach((button) =>
+      button.setAttribute("aria-pressed", "false"));
+
+    const defaultOverlay = document.querySelector(
+      '#overlay-tabs button[data-overlay="explore"]'
+    );
+    if (defaultOverlay) {
+      toggleOverlay(defaultOverlay);
+    }
   }
 
   start();

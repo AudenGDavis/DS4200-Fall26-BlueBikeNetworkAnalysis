@@ -116,27 +116,62 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self._send_json(200, {"status": "ok"})
 
     def _stations(self) -> None:
-        query = """
+        month_expression = """
+            CASE
+                WHEN substr(started_at, 5, 1) = '-'
+                    THEN CAST(substr(started_at, 6, 2) AS INTEGER)
+                WHEN instr(started_at, '/') > 0
+                    THEN CAST(
+                        substr(started_at, 1, instr(started_at, '/') - 1)
+                        AS INTEGER
+                    )
+                ELSE NULL
+            END
+        """
+        query = f"""
             WITH station_observations AS (
                 SELECT
-                    start_station_id AS station_id,
-                    start_station_name AS station_name,
-                    start_lat AS lat,
-                    start_lng AS lng,
-                    1 AS start_rides,
-                    0 AS end_rides
+                    CASE side.is_start
+                        WHEN 1 THEN start_station_id ELSE end_station_id
+                    END AS station_id,
+                    CASE side.is_start
+                        WHEN 1 THEN start_station_name ELSE end_station_name
+                    END AS station_name,
+                    CASE side.is_start
+                        WHEN 1 THEN
+                            CASE
+                                WHEN start_lat BETWEEN -90 AND 90
+                                 AND start_lng BETWEEN -180 AND 180 THEN start_lat
+                            END
+                        ELSE
+                            CASE
+                                WHEN end_lat BETWEEN -90 AND 90
+                                 AND end_lng BETWEEN -180 AND 180 THEN end_lat
+                            END
+                    END AS lat,
+                    CASE side.is_start
+                        WHEN 1 THEN
+                            CASE
+                                WHEN start_lat BETWEEN -90 AND 90
+                                 AND start_lng BETWEEN -180 AND 180 THEN start_lng
+                            END
+                        ELSE
+                            CASE
+                                WHEN end_lat BETWEEN -90 AND 90
+                                 AND end_lng BETWEEN -180 AND 180 THEN end_lng
+                            END
+                    END AS lng,
+                    {month_expression} AS ride_month,
+                    side.is_start AS start_rides,
+                    1 - side.is_start AS end_rides
                 FROM rides
-                WHERE start_station_id IS NOT NULL AND start_station_id != ''
-                UNION ALL
-                SELECT
-                    end_station_id,
-                    end_station_name,
-                    end_lat,
-                    end_lng,
-                    0,
-                    1
-                FROM rides
-                WHERE end_station_id IS NOT NULL AND end_station_id != ''
+                CROSS JOIN (
+                    SELECT 1 AS is_start UNION ALL SELECT 0
+                ) AS side
+                WHERE (side.is_start = 1 AND start_station_id IS NOT NULL
+                       AND start_station_id != '')
+                   OR (side.is_start = 0 AND end_station_id IS NOT NULL
+                       AND end_station_id != '')
             )
             SELECT
                 station_id,
@@ -144,9 +179,19 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 AVG(lat) AS lat,
                 AVG(lng) AS lng,
                 SUM(start_rides) AS departures,
-                SUM(end_rides) AS arrivals
+                SUM(end_rides) AS arrivals,
+                SUM(start_rides + end_rides) AS total_rides,
+                SUM(
+                    CASE WHEN ride_month IN (12, 1, 2)
+                    THEN start_rides + end_rides ELSE 0 END
+                ) AS winter_rides,
+                SUM(
+                    CASE WHEN ride_month BETWEEN 1 AND 12
+                    THEN start_rides + end_rides ELSE 0 END
+                ) AS seasonal_rides
             FROM station_observations
             GROUP BY station_id, station_name
+            HAVING AVG(lat) IS NOT NULL AND AVG(lng) IS NOT NULL
             ORDER BY station_name, station_id
         """
         self._query_rows(query, (), "stations")
@@ -192,13 +237,20 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         result_key: str,
     ) -> None:
         try:
-            with self._open_database() as connection:
-                rows = [dict(row) for row in connection.execute(query, parameters)]
+            rows = self._load_rows(query, parameters)
         except sqlite3.Error as error:
             print(f"Database query failed: {error}")
             self._api_error(500, "The database query failed.")
             return
         self._send_json(200, {result_key: rows})
+
+    def _load_rows(
+        self,
+        query: str,
+        parameters: tuple[object, ...],
+    ) -> list[dict[str, object]]:
+        with self._open_database() as connection:
+            return [dict(row) for row in connection.execute(query, parameters)]
 
 
 class LocalThreadingHTTPServer(ThreadingHTTPServer):

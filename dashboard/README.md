@@ -35,12 +35,21 @@ dashboard/
   js/api.js               CARTO key loading and local API access
   js/main.js              map setup and tab switching
   js/overlays/
-    explore.js            placeholder
+    explore.js            station map and traffic/seasonality encodings
     network.js            placeholder
     voronoi.js            placeholder
     playback.js           placeholder
 ```
 
 Each overlay registers itself as `BB.overlays.<name>` with `enable(ctx)` and
-`disable(ctx)`. `ctx.map` is the Leaflet map and `ctx.controls` is the sidebar
-area for that overlay's controls.
+`disable(ctx)`. Overlays are independently toggled and can be visible together.
+The overlay buttons stack vertically, and each selected overlay can show its
+own menu directly below its button. `ctx.map` is the Leaflet map and
+`ctx.controls` is that menu. Explore displays station markers from SQLite;
+marker size represents station departures plus arrivals, and optional color
+represents the share of station activity in December through February.
+Seasonality is inferred from ride records and is not an authoritative station
+operating calendar. The duplicate-station option merges records within 50
+meters, sums their activity encodings, and lists the constituent stations in
+the marker tooltip with the combined traffic amount. `disable(ctx)` removes the
+overlay's map layers and controls.
