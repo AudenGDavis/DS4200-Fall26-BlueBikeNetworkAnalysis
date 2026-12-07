@@ -69,6 +69,51 @@ BB.api = {
   },
 };
 
+// Every ride of a day, from the optional playback database served by
+// scripts/serve_dashboard.py (built with data_pipeline.py playback-db).
+// Without that server or database, available() resolves to false and
+// Playback uses the monthly sample in data/rides.js instead.
+BB.api.playback = {
+  _cache: new Map(),
+
+  async getJson(path) {
+    if (!this._cache.has(path)) {
+      const request = fetch(path).then(async (response) => {
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || `Server returned ${response.status}`);
+        return body;
+      });
+      this._cache.set(path, request);
+      request.catch(() => this._cache.delete(path));
+    }
+    return this._cache.get(path);
+  },
+
+  async available() {
+    try {
+      return (await this.getJson("/api/playback/status")).available === true;
+    } catch {
+      return false; // plain file server, or opened from disk
+    }
+  },
+
+  // -> [[ "YYYY-MM-DD", rides ], ...] for each day of the month with rides
+  async days(monthKey) {
+    return (await this.getJson(`/api/playback/days?month=${monthKey}`)).days;
+  },
+
+  // -> [{ startSec, duration, startLat, startLng, endLat, endLng, riderType, electric }]
+  async rides(day) {
+    const body = await this.getJson(`/api/playback/rides?day=${day}`);
+    const riderTypes = ["member", "casual", null];
+    return body.rides.map(([startSec, duration, startLat, startLng, endLat, endLng, rider, electric]) => ({
+      startSec, duration, startLat, startLng, endLat, endLng,
+      riderType: riderTypes[rider] ?? null,
+      electric,
+    }));
+  },
+};
+
 BB.format = {
   month(key) {
     const [year, month] = key.split("-").map(Number);

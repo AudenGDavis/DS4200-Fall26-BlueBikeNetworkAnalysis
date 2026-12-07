@@ -4,8 +4,10 @@ Static website with no build step. Serve it locally and open it in a browser
 (from the repository root):
 
 ```
-py scripts/serve_dashboard.py
+python3 scripts/serve_dashboard.py
 ```
+
+(On Windows, use `py` instead of `python3`.)
 
 This serves `dashboard/` at http://localhost:8000 and opens a browser tab;
 stop it with Ctrl+C. Opening `index.html` directly from disk does not work for
@@ -21,7 +23,7 @@ The ride views read `data/rides.js`, which is built from the trip archives in
 `data/` (from the repository root):
 
 ```
-py scripts/data_pipeline.py dashboard-data --sample-size 1000 --overwrite
+python3 scripts/data_pipeline.py dashboard-data --sample-size 1000 --overwrite
 ```
 
 Without that file the page still works, with only the Stations view enabled.
@@ -34,9 +36,27 @@ slider, and previous/next buttons), and the chosen month carries across views.
   keeps the top 500 connections per month (`--edge-limit`).
 - **Coverage**: a Voronoi cell for every station with at least one ride that
   month, clipped to 800 m, shaded by ride starts, ride ends, or starts per km².
-- **Playback**: a random sample of the month's rides (`--sample-size`; the
-  checked-in file uses 1000, the command default is 200) replayed on one 24-hour clock. Dots travel in a straight
+- **Playback**: rides replayed on a 24-hour clock. Dots travel in a straight
   line from start to end over each ride's duration; routes are not recorded.
+  With the playback database (below), it shows **every ride of a chosen day**:
+  pick the month, then a day from the bar chart of rides per day. Without it,
+  it falls back to a random sample of the month's rides (`--sample-size`; the
+  checked-in file uses 1000, the command default is 200) laid onto one clock.
+  Rides are drawn on a canvas, so a full day of 20,000+ rides plays smoothly.
+
+### Every ride in Playback (optional)
+
+Build the playback database once (about 10-15 minutes for all years, about
+3 GB in `build/`, which Git ignores):
+
+```
+python3 scripts/data_pipeline.py playback-db
+```
+
+Then start the server as above. It detects `build/playback.sqlite` and serves
+every ride of a day to the Playback view through a small read-only API on
+localhost (`/api/playback/...`). Use `--database PATH` for a database
+elsewhere.
 
 Station locations in the ride views are averages of the coordinates recorded on
 rides, so they come from the ride files rather than the 2017 inventory.

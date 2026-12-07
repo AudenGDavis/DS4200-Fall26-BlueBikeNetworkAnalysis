@@ -222,6 +222,13 @@ def discover_inputs(input_path: Path, output_path: Path) -> list[Path]:
     # a later run could merge its own previously generated CSV.
     output_resolved = output_path.resolve()
     candidates = [path for path in candidates if path.resolve() != output_resolved]
+    # A CSV unzipped next to its archive (X.csv beside X.zip) holds the same
+    # rides; reading both would count every ride twice, so keep the archive.
+    archives = {path.with_suffix("").resolve() for path in candidates if path.suffix.lower() == ".zip"}
+    candidates = [
+        path for path in candidates
+        if path.suffix.lower() != ".csv" or path.with_suffix("").resolve() not in archives
+    ]
     if not candidates:
         raise PipelineError(f"no CSV inputs found under {input_path}")
     return candidates
@@ -760,6 +767,188 @@ def export_dashboard_data(args: argparse.Namespace) -> None:
     print(f"Exported {exported_rides:,} timed rides across {len(months)} months to {output_path}")
 
 
+# Rough Boston-area bounds, matching dashboard/js/api.js. Ride files
+# occasionally contain placeholder or GPS-error coordinates.
+BOSTON_AREA = (42.15, 42.55, -71.35, -70.9)
+PLAYBACK_RIDER_CODES = {"member": 0, "casual": 1}
+PLAYBACK_SCHEMA = """
+    CREATE TABLE rides (
+        day TEXT NOT NULL,             -- YYYY-MM-DD the ride started
+        start_sec INTEGER NOT NULL,    -- seconds after midnight it started
+        duration INTEGER NOT NULL,     -- seconds
+        start_lat REAL NOT NULL,
+        start_lng REAL NOT NULL,
+        end_lat REAL NOT NULL,
+        end_lng REAL NOT NULL,
+        rider INTEGER NOT NULL,        -- 0 member, 1 casual, 2 unknown
+        electric INTEGER               -- 1 e-bike, 0 classic, NULL not recorded
+    );
+    CREATE TABLE days (day TEXT PRIMARY KEY, rides INTEGER NOT NULL) WITHOUT ROWID;
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+"""
+
+
+def in_boston_area(point: tuple[float, float] | None) -> bool:
+    if point is None:
+        return False
+    min_lat, max_lat, min_lng, max_lng = BOSTON_AREA
+    return min_lat <= point[0] <= max_lat and min_lng <= point[1] <= max_lng
+
+
+def load_previous_station_points() -> dict[str, tuple[float, float]]:
+    path = ROOT / "data" / "previous_Hubway_Stations_as_of_July_2017.zip"
+    if not path.is_file():
+        return {}
+    points: dict[str, tuple[float, float]] = {}
+    with zipfile.ZipFile(path) as archive:
+        names = [n for n in archive.namelist() if n.lower().endswith(".csv") and "__MACOSX" not in n]
+        if not names:
+            return {}
+        with archive.open(names[0]) as binary:
+            with io.TextIOWrapper(binary, encoding="utf-8-sig", newline="") as text:
+                for row in csv.DictReader(text):
+                    point = valid_point(clean_value(row.get("Latitude")), clean_value(row.get("Longitude")))
+                    station_id = clean_value(row.get("Station ID"))
+                    if station_id and point:
+                        points[station_id] = point
+    return points
+
+
+def export_playback_database(args: argparse.Namespace) -> None:
+    """Write every ride with a place on the map to SQLite, indexed by day.
+
+    The static dashboard file can only hold a sample of rides; this database
+    lets scripts/serve_dashboard.py hand the Playback view every ride of a day.
+    Rides from files without coordinates (2011-2014) are placed at their
+    station's location in the July 2017 station snapshot when it lists them.
+    """
+    input_path = args.input.resolve()
+    output_path = args.output.resolve()
+    if input_path == output_path:
+        raise PipelineError("playback database must not overwrite an input file")
+    ensure_destination(output_path, args.overwrite)
+    sources = discover_inputs(input_path, output_path)
+    jobs = [(source, member) for source in sources for member in csv_members(source)]
+    if not jobs:
+        raise PipelineError(f"no CSV files found under {input_path}")
+
+    snapshot, station_aliases = load_station_snapshot()
+    # Stations that had closed by July 2017 are only in the companion list.
+    for station_id, point in load_previous_station_points().items():
+        snapshot.setdefault(station_id, {"id": station_id, "name": station_id,
+                                         "lat": point[0], "lng": point[1], "district": "Unknown"})
+
+    def ride_point(row: dict[str, str], endpoint: str) -> tuple[float, float] | None:
+        point = valid_point(row[f"{endpoint}_lat"], row[f"{endpoint}_lng"])
+        if in_boston_area(point):
+            return point
+        key = dashboard_station_key(
+            row[f"{endpoint}_station_id"], row[f"{endpoint}_station_name"], station_aliases
+        )
+        station = snapshot.get(key) if key else None
+        point = (station["lat"], station["lng"]) if station else None
+        return point if in_boston_area(point) else None
+
+    totals: Counter[str] = Counter()
+    day_counts: Counter[str] = Counter()
+    insert_sql = "INSERT INTO rides VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    temp_path = make_temp_path(output_path)
+    try:
+        with sqlite3.connect(temp_path) as connection:
+            connection.execute("PRAGMA journal_mode=OFF")
+            connection.execute("PRAGMA synchronous=OFF")
+            connection.executescript(PLAYBACK_SCHEMA)
+            batch: list[tuple[object, ...]] = []
+            for file_number, (source, member) in enumerate(jobs, start=1):
+                source_name = source_label(input_path, source, member)
+                file_read = 0
+                file_kept = 0
+                try:
+                    with open_csv_member(source, member) as text:
+                        reader = csv.DictReader(text)
+                        mapping = header_map(reader.fieldnames, source)
+                        if mapping is None:
+                            totals["skipped_files"] += 1
+                            continue
+                        # The 2011-2014 Hubway files ("Duration" column, not
+                        # "tripduration") record duration in milliseconds.
+                        duration_in_ms = mapping.get("duration_seconds", "").strip().lower() == "duration"
+                        for raw in reader:
+                            file_read += 1
+                            row = normalize_row(raw, mapping, source_name, Counter())
+                            started = parse_datetime(row["started_at"])
+                            if started is None:
+                                totals["no_time"] += 1
+                                continue
+                            try:
+                                duration = int(float(row["duration_seconds"]))
+                            except ValueError:
+                                duration = -1
+                            if duration_in_ms and duration > 0:
+                                duration //= 1000
+                            if not 0 < duration <= 86400:
+                                totals["bad_duration"] += 1
+                                continue
+                            start_point = ride_point(row, "start")
+                            end_point = ride_point(row, "end")
+                            if start_point is None or end_point is None:
+                                totals["no_place"] += 1
+                                continue
+                            day = started.strftime("%Y-%m-%d")
+                            rideable = row["rideable_type"].lower()
+                            batch.append((
+                                day,
+                                started.hour * 3600 + started.minute * 60 + started.second,
+                                duration,
+                                round(start_point[0], 5),
+                                round(start_point[1], 5),
+                                round(end_point[0], 5),
+                                round(end_point[1], 5),
+                                PLAYBACK_RIDER_CODES.get(row["member_casual"], 2),
+                                (1 if "electric" in rideable else 0) if rideable else None,
+                            ))
+                            day_counts[day] += 1
+                            file_kept += 1
+                            if len(batch) >= args.batch_size:
+                                connection.executemany(insert_sql, batch)
+                                batch.clear()
+                except (OSError, UnicodeError, csv.Error) as exc:
+                    raise PipelineError(f"failed reading {source_name}: {exc}") from exc
+                totals["read"] += file_read
+                totals["kept"] += file_kept
+                print(
+                    f"[{file_number}/{len(jobs)}] {source_name}: "
+                    f"{file_read:,} rows read, {file_kept:,} kept",
+                    file=sys.stderr,
+                )
+            if batch:
+                connection.executemany(insert_sql, batch)
+            print("Indexing rides by day...", file=sys.stderr)
+            connection.execute("CREATE INDEX rides_day_idx ON rides (day, start_sec)")
+            connection.executemany("INSERT INTO days VALUES (?, ?)", sorted(day_counts.items()))
+            connection.executemany(
+                "INSERT INTO meta VALUES (?, ?)",
+                [
+                    ("rows_read", str(totals["read"])),
+                    ("rides_kept", str(totals["kept"])),
+                    ("first_day", min(day_counts) if day_counts else ""),
+                    ("last_day", max(day_counts) if day_counts else ""),
+                    ("built_at", datetime.now().isoformat(timespec="seconds")),
+                ],
+            )
+        temp_path.replace(output_path)
+    finally:
+        if temp_path.exists():
+            temp_path.unlink()
+
+    dropped = totals["read"] - totals["kept"]
+    print(
+        f"Wrote {totals['kept']:,} of {totals['read']:,} rides to {output_path}; "
+        f"dropped {dropped:,} (no start time {totals['no_time']:,}, "
+        f"bad duration {totals['bad_duration']:,}, no map location {totals['no_place']:,})"
+    )
+
+
 def add_common_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--overwrite", action="store_true", help="replace an existing output file")
 
@@ -806,6 +995,15 @@ def build_parser() -> argparse.ArgumentParser:
     dashboard.add_argument("--edge-limit", type=int, default=500, help="directed connections per month")
     add_common_options(dashboard)
     dashboard.set_defaults(run=export_dashboard_data)
+
+    playback = commands.add_parser(
+        "playback-db", help="write every ride to SQLite for the Playback view"
+    )
+    playback.add_argument("--input", type=Path, default=ROOT / "data", help="CSV or ZIP file/directory")
+    playback.add_argument("--output", type=Path, default=ROOT / "build" / "playback.sqlite")
+    playback.add_argument("--batch-size", type=int, default=20_000, help="insert batch size")
+    add_common_options(playback)
+    playback.set_defaults(run=export_playback_database)
     return parser
 
 
@@ -827,6 +1025,8 @@ def main(argv: list[str] | None = None) -> int:
         ):
             parser.error("--min-duration cannot exceed --max-duration")
     elif args.command == "to-sqlite" and args.batch_size < 1:
+        parser.error("--batch-size must be at least 1")
+    elif args.command == "playback-db" and args.batch_size < 1:
         parser.error("--batch-size must be at least 1")
     elif args.command == "dashboard-data":
         if args.sample_size < 0:
