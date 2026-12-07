@@ -36,7 +36,7 @@ dashboard/
   js/main.js              map setup and tab switching
   js/overlays/
     explore.js            station map and traffic/seasonality encodings
-    network.js            placeholder
+    network.js            station connections and ride threshold
     voronoi.js            placeholder
     playback.js           placeholder
 ```
@@ -52,4 +52,8 @@ Seasonality is inferred from ride records and is not an authoritative station
 operating calendar. The duplicate-station option merges records within 50
 meters, sums their activity encodings, and lists the constituent stations in
 the marker tooltip with the combined traffic amount. `disable(ctx)` removes the
-overlay's map layers and controls.
+overlay's map layers and controls. Network renders a single line per station
+pair, combining rides in both directions, and renders only connections whose
+two stations are in the current map view. Set the minimum ride count in the
+Network menu to control which connections render; line width scales with the
+combined ride count.

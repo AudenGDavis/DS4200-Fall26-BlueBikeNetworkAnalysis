@@ -197,7 +197,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self._query_rows(query, (), "stations")
 
     def _network(self, query_params: dict[str, list[str]]) -> None:
-        raw_limit = query_params.get("limit", ["5000"])[0]
+        raw_limit = query_params.get("limit", [str(MAX_NETWORK_LIMIT)])[0]
         try:
             limit = int(raw_limit)
         except ValueError:
@@ -211,21 +211,78 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             return
 
         query = """
+            WITH normalized_rides AS (
+                SELECT
+                    CASE WHEN start_station_id < end_station_id
+                         THEN start_station_id ELSE end_station_id
+                    END AS station_a_id,
+                    CASE WHEN start_station_id < end_station_id
+                         THEN start_station_name ELSE end_station_name
+                    END AS station_a_name,
+                    CASE WHEN start_station_id < end_station_id THEN
+                        CASE WHEN start_lat BETWEEN -90 AND 90
+                                  AND start_lng BETWEEN -180 AND 180
+                             THEN start_lat END
+                    ELSE
+                        CASE WHEN end_lat BETWEEN -90 AND 90
+                                  AND end_lng BETWEEN -180 AND 180
+                             THEN end_lat END
+                    END AS station_a_lat,
+                    CASE WHEN start_station_id < end_station_id THEN
+                        CASE WHEN start_lat BETWEEN -90 AND 90
+                                  AND start_lng BETWEEN -180 AND 180
+                             THEN start_lng END
+                    ELSE
+                        CASE WHEN end_lat BETWEEN -90 AND 90
+                                  AND end_lng BETWEEN -180 AND 180
+                             THEN end_lng END
+                    END AS station_a_lng,
+                    CASE WHEN start_station_id < end_station_id
+                         THEN end_station_id ELSE start_station_id
+                    END AS station_b_id,
+                    CASE WHEN start_station_id < end_station_id
+                         THEN end_station_name ELSE start_station_name
+                    END AS station_b_name,
+                    CASE WHEN start_station_id < end_station_id THEN
+                        CASE WHEN end_lat BETWEEN -90 AND 90
+                                  AND end_lng BETWEEN -180 AND 180
+                             THEN end_lat END
+                    ELSE
+                        CASE WHEN start_lat BETWEEN -90 AND 90
+                                  AND start_lng BETWEEN -180 AND 180
+                             THEN start_lat END
+                    END AS station_b_lat,
+                    CASE WHEN start_station_id < end_station_id THEN
+                        CASE WHEN end_lat BETWEEN -90 AND 90
+                                  AND end_lng BETWEEN -180 AND 180
+                             THEN end_lng END
+                    ELSE
+                        CASE WHEN start_lat BETWEEN -90 AND 90
+                                  AND start_lng BETWEEN -180 AND 180
+                             THEN start_lng END
+                    END AS station_b_lng
+                FROM rides
+                WHERE start_station_id IS NOT NULL AND start_station_id != ''
+                  AND end_station_id IS NOT NULL AND end_station_id != ''
+                  AND start_station_id != end_station_id
+            )
             SELECT
-                start_station_id AS from_station_id,
-                start_station_name AS from_station_name,
-                end_station_id AS to_station_id,
-                end_station_name AS to_station_name,
+                station_a_id,
+                MAX(station_a_name) AS station_a_name,
+                AVG(station_a_lat) AS station_a_lat,
+                AVG(station_a_lng) AS station_a_lng,
+                station_b_id,
+                MAX(station_b_name) AS station_b_name,
+                AVG(station_b_lat) AS station_b_lat,
+                AVG(station_b_lng) AS station_b_lng,
                 COUNT(*) AS ride_count
-            FROM rides
-            WHERE start_station_id IS NOT NULL AND start_station_id != ''
-              AND end_station_id IS NOT NULL AND end_station_id != ''
-            GROUP BY
-                start_station_id,
-                start_station_name,
-                end_station_id,
-                end_station_name
-            ORDER BY ride_count DESC
+            FROM normalized_rides
+            GROUP BY station_a_id, station_b_id
+            HAVING AVG(station_a_lat) BETWEEN -90 AND 90
+               AND AVG(station_a_lng) BETWEEN -180 AND 180
+               AND AVG(station_b_lat) BETWEEN -90 AND 90
+               AND AVG(station_b_lng) BETWEEN -180 AND 180
+            ORDER BY ride_count DESC, station_a_id, station_b_id
             LIMIT ?
         """
         self._query_rows(query, (limit,), "connections")

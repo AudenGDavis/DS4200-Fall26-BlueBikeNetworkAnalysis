@@ -40,7 +40,7 @@ BB.api = {
     return this.getJson("/api/stations");
   },
 
-  async getNetwork(limit = 5000) {
+  async getNetwork(limit = 20000) {
     return this.getJson(`/api/network?limit=${encodeURIComponent(limit)}`);
   },
 
