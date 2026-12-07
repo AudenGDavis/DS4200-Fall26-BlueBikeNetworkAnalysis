@@ -3,6 +3,31 @@ BB.overlays = BB.overlays || {};
 
 BB.overlays.explore = {
   enable(ctx) {
+    const legend = document.createElement("div");
+    legend.innerHTML = `
+      <p class="legend-title">DISTRICT</p>
+      <div class="legend-districts">
+        <span><i class="swatch boston"></i>Boston</span>
+        <span><i class="swatch cambridge"></i>Cambridge</span>
+        <span><i class="swatch somerville"></i>Somerville</span>
+        <span><i class="swatch brookline"></i>Brookline</span>
+        <span><i class="swatch everett"></i>Everett</span>
+      </div>
+      <div class="legend-size"><span class="size-dot small"></span><span class="size-dot large"></span><span>Circle size = dock capacity</span></div>`;
+    ctx.setFrame({
+      intro: {
+        kicker: "STATION INVENTORY",
+        title: "Explore the system",
+        text: "Historic station locations across the Boston-area network.",
+      },
+      kicker: "BOSTON AREA",
+      title: "Station distribution",
+      date: { label: "SNAPSHOT", value: "2017", header: "JUL 2017" },
+      legend,
+      source: "Source: Hubway station inventory, July 2017",
+      note: "This view shows a July 2017 station snapshot, not current station status or ride volume.",
+    });
+
     this.stations = ctx.api.getStations();
     this.layer = L.layerGroup().addTo(ctx.map);
     this.markers = new Map();

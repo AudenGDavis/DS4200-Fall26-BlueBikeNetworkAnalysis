@@ -6,10 +6,31 @@ web fonts.
 
 The Stations view uses `data/stations-2017.js`, a 330-station inventory from
 July 2017. It supports station search, district and public-station filters,
-dock-capacity summaries, and selecting a station from the list or map. The
-inventory does not contain ride volumes or current station status, so the
-Connections, Coverage, and Playback views remain disabled until ride data is
-prepared and connected.
+dock-capacity summaries, and selecting a station from the list or map.
+
+The ride views read `data/rides.js`, which is built from the trip archives in
+`data/` (from the repository root):
+
+```
+py scripts/data_pipeline.py dashboard-data --overwrite
+```
+
+Without that file the page still works, with only the Stations view enabled.
+All three ride views share one month control (a monthly-ride bar strip, a
+slider, and previous/next buttons), and the chosen month carries across views.
+
+- **Connections**: the busiest directed station-to-station connections for the
+  month. Each direction is its own arc, bent to the right of travel, with width
+  scaled to rides. Click a station to show only its connections. The export
+  keeps the top 500 connections per month (`--edge-limit`).
+- **Coverage**: a Voronoi cell for every station with at least one ride that
+  month, clipped to 800 m, shaded by ride starts, ride ends, or starts per km².
+- **Playback**: a random sample of the month's rides (200 by default,
+  `--sample-size`) replayed on one 24-hour clock. Dots travel in a straight
+  line from start to end over each ride's duration; routes are not recorded.
+
+Station locations in the ride views are averages of the coordinates recorded on
+rides, so they come from the ride files rather than the 2017 inventory.
 
 ## Structure
 
@@ -17,8 +38,9 @@ prepared and connected.
 dashboard/
   index.html              page shell and script loading order
   data/stations-2017.js   historical station inventory
+  data/rides.js           ride aggregates built by scripts/data_pipeline.py
   css/style.css           responsive layout and map styling
-  js/api.js               station data access
+  js/api.js               data access, formatting, shared month control
   js/main.js              map setup and view switching
   js/overlays/            analysis views
 ```
