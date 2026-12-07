@@ -1,10 +1,17 @@
 # Dashboard
 
 Static website: `index.html` links the CSS and JavaScript files. The map uses
-Leaflet, and D3 is loaded for the visualizations. No server or build step.
+Leaflet, and D3 is loaded for the visualizations. No build step.
 
-Open `dashboard/index.html` in a browser (needs an internet connection for
-the map tiles and libraries).
+Create `js/CARTO-API-KEY` with your CARTO API key as its only content. This
+file is ignored by Git. The dashboard fetches it at runtime, so serve the
+repository over HTTP instead of opening the HTML file directly. From the
+repository root, run `python3 -m http.server 8000`, then open
+`http://localhost:8000/dashboard/`. An internet connection is needed for the
+map tiles and libraries.
+
+The browser sends the key with map-tile requests, so it is visible to users.
+Use a key intended for browser use and restrict it through CARTO.
 
 ## Layout
 

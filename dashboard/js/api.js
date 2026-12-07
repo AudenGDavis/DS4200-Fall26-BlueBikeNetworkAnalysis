@@ -1,10 +1,18 @@
-// Data access (placeholder).
-// Every view should get its data through BB.api, so the data source
-// (pipeline output files or the local database) can change in one place.
-
 window.BB = window.BB || {};
 
+const cartoApiKeyUrl = new URL("CARTO-API-KEY", document.currentScript.src);
+
 BB.api = {
-  // TODO: load station, connection and ride data here once the pipeline
-  // and database exist.
+  async getCartoApiKey() {
+    const response = await fetch(cartoApiKeyUrl);
+    if (!response.ok) {
+      throw new Error(`Key file request failed with status ${response.status}`);
+    }
+
+    const apiKey = (await response.text()).trim();
+    if (!apiKey) {
+      throw new Error("Key file is empty");
+    }
+    return apiKey;
+  },
 };
