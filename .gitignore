@@ -12,3 +12,4 @@
 build/
 *.sqlite
 __pycache__/
+/dashboard/js/CARTO-API-KEY
