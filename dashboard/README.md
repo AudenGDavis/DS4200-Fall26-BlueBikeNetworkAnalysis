@@ -33,11 +33,12 @@ dashboard/
   index.html              page shell and <script> tags
   css/style.css
   js/api.js               CARTO key loading and local API access
+  js/station-utils.js     shared station-distance and merge helpers
   js/main.js              map setup and tab switching
   js/overlays/
     explore.js            station map and traffic/seasonality encodings
     network.js            station connections and ride threshold
-    voronoi.js            placeholder
+    voronoi.js            traffic-colored station coverage regions
     playback.js           placeholder
 ```
 
@@ -56,4 +57,7 @@ overlay's map layers and controls. Network renders a single line per station
 pair, combining rides in both directions, and renders only connections whose
 two stations are in the current map view. Set the minimum ride count in the
 Network menu to control which connections render; line width scales with the
-combined ride count.
+combined ride count. Voronoi partitions the current map view into regions
+nearest to each station, colors them by all-time station trips, and updates
+after map movement or resizing. It also merges station records within 70 meters
+and lists the merged members and combined traffic in each region's tooltip.
