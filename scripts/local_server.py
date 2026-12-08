@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+from datetime import datetime
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,7 +17,55 @@ ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD = ROOT / "dashboard"
 DEFAULT_DATABASE = ROOT / "build" / "bluebikes.sqlite"
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
-MAX_NETWORK_LIMIT = 20_000
+DEFAULT_LIMIT = 1_000
+MAX_LIMIT = 10_000
+
+RIDE_FIELDS = {
+    "start_id": "r.start_id",
+    "end_id": "r.end_id",
+    "bike_number": "r.bike_number",
+    "member_type": "r.member_type",
+    "bike_type": "r.bike_type",
+    "zip_code": "r.zip_code",
+    "gender": "r.gender",
+    "birth_year": "r.birth_year",
+}
+RIDE_TIME_FIELDS = {
+    "start_time_from": ("r.start_time", ">="),
+    "start_time_to": ("r.start_time", "<="),
+    "end_time_from": ("r.end_time", ">="),
+    "end_time_to": ("r.end_time", "<="),
+}
+COORDINATE_FIELDS = {
+    "start_lat": "ss.lat",
+    "start_lng": 'ss."long"',
+    "end_lat": "es.lat",
+    "end_lng": 'es."long"',
+}
+
+
+def normalize_timestamp(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(
+            tzinfo=None
+        ).isoformat(sep=" ")
+    except ValueError:
+        for date_format in (
+            "%m/%d/%Y %H:%M:%S",
+            "%m/%d/%Y %H:%M",
+            "%m/%d/%y %H:%M:%S",
+            "%m/%d/%y %H:%M",
+        ):
+            try:
+                return datetime.strptime(value, date_format).isoformat(sep=" ")
+            except ValueError:
+                continue
+    return None
 
 
 class DashboardHandler(SimpleHTTPRequestHandler):
@@ -60,6 +109,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         database_uri = f"{self.database_path.as_uri()}?mode=ro"
         connection = sqlite3.connect(database_uri, uri=True, timeout=10)
         connection.row_factory = sqlite3.Row
+        connection.create_function("normalized_timestamp", 1, normalize_timestamp)
         return connection
 
     def _api_error(self, status: int, message: str) -> None:
@@ -94,7 +144,11 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         if request.path == "/api/health":
             self._health()
         elif request.path == "/api/stations":
-            self._stations()
+            self._stations(parse_qs(request.query))
+        elif request.path == "/api/station-counts":
+            self._stations(parse_qs(request.query))
+        elif request.path == "/api/rides":
+            self._rides(parse_qs(request.query))
         elif request.path == "/api/network":
             self._network(parse_qs(request.query))
         else:
@@ -104,167 +158,340 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         try:
             with self._open_database() as connection:
                 connection.execute("SELECT 1 FROM rides LIMIT 1").fetchone()
+                connection.execute("SELECT 1 FROM stations LIMIT 1").fetchone()
         except sqlite3.Error as error:
             print(f"Database health check failed: {error}")
             self._api_error(
                 503,
                 "Could not open the rides database. Create it with "
-                "'./pipeline to-sqlite --input build/rides.csv "
-                "--output build/bluebikes.sqlite'.",
+                "'./pipeline --to-sql'.",
             )
             return
         self._send_json(200, {"status": "ok"})
 
-    def _stations(self) -> None:
-        month_expression = """
+    def _parse_integer(
+        self,
+        params: dict[str, list[str]],
+        name: str,
+        default: int,
+        minimum: int,
+        maximum: int,
+    ) -> int:
+        raw_value = self._single_parameter(params, name)
+        if raw_value is None:
+            return default
+        try:
+            value = int(raw_value)
+        except ValueError as error:
+            raise ValueError(f"{name} must be an integer.") from error
+        if not minimum <= value <= maximum:
+            raise ValueError(f"{name} must be between {minimum} and {maximum}.")
+        return value
+
+    def _single_parameter(
+        self,
+        params: dict[str, list[str]],
+        name: str,
+    ) -> str | None:
+        values = params.get(name)
+        if values is None:
+            return None
+        if len(values) != 1 or not values[0].strip():
+            raise ValueError(f"{name} must be supplied once with a value.")
+        return values[0].strip()
+
+    def _validate_parameters(
+        self,
+        params: dict[str, list[str]],
+        allowed: set[str],
+    ) -> None:
+        unknown = set(params) - allowed
+        if unknown:
+            raise ValueError(f"Unknown filter parameter: {sorted(unknown)[0]}.")
+
+    def _ride_filters(
+        self,
+        params: dict[str, list[str]],
+    ) -> tuple[list[str], list[object]]:
+        clauses: list[str] = []
+        values: list[object] = []
+        for field, column in RIDE_FIELDS.items():
+            value = self._single_parameter(params, field)
+            if value is not None:
+                if value.casefold() in {"null", "none"}:
+                    clauses.append(f"{column} IS NULL")
+                else:
+                    clauses.append(f"{column} = ?")
+                    values.append(value)
+        for field, (column, operator) in RIDE_TIME_FIELDS.items():
+            value = self._single_parameter(params, field)
+            if value is not None:
+                normalized = normalize_timestamp(value)
+                if normalized is None:
+                    raise ValueError(f"{field} must be a valid timestamp.")
+                if field.endswith("_to") and " " not in value and "T" not in value:
+                    normalized = f"{normalized[:10]} 23:59:59.999999"
+                clauses.append(f"normalized_timestamp({column}) {operator} ?")
+                values.append(normalized)
+        for field, column in COORDINATE_FIELDS.items():
+            value = self._single_parameter(params, field)
+            if value is not None:
+                try:
+                    coordinate = float(value)
+                except ValueError as error:
+                    raise ValueError(f"{field} must be a number.") from error
+                lower, upper = (-90, 90) if field.endswith("lat") else (-180, 180)
+                if not lower <= coordinate <= upper:
+                    raise ValueError(f"{field} is outside its valid range.")
+                clauses.append(f"{column} = ?")
+                values.append(coordinate)
+
+        for endpoint, station_alias in (("start", "ss"), ("end", "es")):
+            for axis, column, low, high in (
+                ("lat", f"{station_alias}.lat", -90, 90),
+                ("lng", f'{station_alias}."long"', -180, 180),
+            ):
+                for bound_name, operator in (
+                    (f"{endpoint}_min_{axis}", ">="),
+                    (f"{endpoint}_max_{axis}", "<="),
+                ):
+                    value = self._single_parameter(params, bound_name)
+                    if value is None:
+                        continue
+                    try:
+                        coordinate = float(value)
+                    except ValueError as error:
+                        raise ValueError(f"{bound_name} must be a number.") from error
+                    if not low <= coordinate <= high:
+                        raise ValueError(f"{bound_name} is outside its valid range.")
+                    clauses.append(f"{column} {operator} ?")
+                    values.append(coordinate)
+
+        for field, column in (
+            ("start_name", "ss.name"),
+            ("end_name", "es.name"),
+        ):
+            value = self._single_parameter(params, field)
+            if value is not None:
+                escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                clauses.append(f"{column} LIKE ? ESCAPE '\\'")
+                values.append(f"%{escaped}%")
+        return clauses, values
+
+    @staticmethod
+    def _where(clauses: list[str]) -> str:
+        return f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    def _stations(self, params: dict[str, list[str]]) -> None:
+        allowed = {
+            "id", "name", "long", "lat", "min_lat", "max_lat",
+            "min_lng", "max_lng", "limit", "offset",
+            *RIDE_FIELDS.keys(), *RIDE_TIME_FIELDS.keys(), *COORDINATE_FIELDS.keys(),
+            "start_min_lat", "start_max_lat", "start_min_lng", "start_max_lng",
+            "end_min_lat", "end_max_lat", "end_min_lng", "end_max_lng",
+            "start_name", "end_name",
+        }
+        try:
+            self._validate_parameters(params, allowed)
+            limit = self._parse_integer(params, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT)
+            offset = self._parse_integer(params, "offset", 0, 0, 2_147_483_647)
+            ride_clauses, values = self._ride_filters(params)
+            station_filters: list[str] = []
+            station_values: list[object] = []
+            for field, column in (("id", "s.id"), ("long", 's."long"'), ("lat", "s.lat")):
+                value = self._single_parameter(params, field)
+                if value is not None:
+                    is_null = value.casefold() in {"null", "none"}
+                    if field in {"long", "lat"} and not is_null:
+                        try:
+                            value = float(value)
+                        except ValueError as error:
+                            raise ValueError(f"{field} must be a number.") from error
+                        lower, upper = (-90, 90) if field == "lat" else (-180, 180)
+                        if not lower <= value <= upper:
+                            raise ValueError(f"{field} is outside its valid range.")
+                    if is_null:
+                        station_filters.append(f"{column} IS NULL")
+                    else:
+                        station_filters.append(f"{column} = ?")
+                        station_values.append(value)
+            name = self._single_parameter(params, "name")
+            if name is not None:
+                escaped = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                station_filters.append("s.name LIKE ? ESCAPE '\\'")
+                station_values.append(f"%{escaped}%")
+            for field, column, low, high in (
+                ("min_lat", "s.lat", -90, 90),
+                ("max_lat", "s.lat", -90, 90),
+                ("min_lng", 's."long"', -180, 180),
+                ("max_lng", 's."long"', -180, 180),
+            ):
+                value = self._single_parameter(params, field)
+                if value is None:
+                    continue
+                try:
+                    coordinate = float(value)
+                except ValueError as error:
+                    raise ValueError(f"{field} must be a number.") from error
+                if not low <= coordinate <= high:
+                    raise ValueError(f"{field} is outside its valid range.")
+                operator = ">=" if field.startswith("min_") else "<="
+                station_filters.append(f"{column} {operator} ?")
+                station_values.append(coordinate)
+
+            month_expression = """
             CASE
-                WHEN substr(started_at, 5, 1) = '-'
-                    THEN CAST(substr(started_at, 6, 2) AS INTEGER)
-                WHEN instr(started_at, '/') > 0
-                    THEN CAST(
-                        substr(started_at, 1, instr(started_at, '/') - 1)
-                        AS INTEGER
-                    )
+                WHEN substr(r.start_time, 5, 1) = '-'
+                    THEN CAST(substr(r.start_time, 6, 2) AS INTEGER)
+                WHEN instr(r.start_time, '/') > 0
+                    THEN CAST(substr(r.start_time, 1, instr(r.start_time, '/') - 1) AS INTEGER)
                 ELSE NULL
             END
-        """
-        query = f"""
+            """
+            query = f"""
             WITH station_observations AS (
-                SELECT
-                    CASE side.is_start
-                        WHEN 1 THEN start_station_id ELSE end_station_id
-                    END AS station_id,
-                    CASE side.is_start
-                        WHEN 1 THEN start_station_name ELSE end_station_name
-                    END AS station_name,
-                    CASE side.is_start
-                        WHEN 1 THEN
-                            CASE
-                                WHEN start_lat BETWEEN -90 AND 90
-                                 AND start_lng BETWEEN -180 AND 180 THEN start_lat
-                            END
-                        ELSE
-                            CASE
-                                WHEN end_lat BETWEEN -90 AND 90
-                                 AND end_lng BETWEEN -180 AND 180 THEN end_lat
-                            END
-                    END AS lat,
-                    CASE side.is_start
-                        WHEN 1 THEN
-                            CASE
-                                WHEN start_lat BETWEEN -90 AND 90
-                                 AND start_lng BETWEEN -180 AND 180 THEN start_lng
-                            END
-                        ELSE
-                            CASE
-                                WHEN end_lat BETWEEN -90 AND 90
-                                 AND end_lng BETWEEN -180 AND 180 THEN end_lng
-                            END
-                    END AS lng,
-                    {month_expression} AS ride_month,
-                    side.is_start AS start_rides,
-                    1 - side.is_start AS end_rides
-                FROM rides
-                CROSS JOIN (
-                    SELECT 1 AS is_start UNION ALL SELECT 0
-                ) AS side
-                WHERE (side.is_start = 1 AND start_station_id IS NOT NULL
-                       AND start_station_id != '')
-                   OR (side.is_start = 0 AND end_station_id IS NOT NULL
-                       AND end_station_id != '')
+                SELECT r.start_id AS station_id, {month_expression} AS ride_month,
+                       1 AS start_rides, 0 AS end_rides
+                FROM rides AS r
+                LEFT JOIN stations AS ss ON ss.id = r.start_id
+                LEFT JOIN stations AS es ON es.id = r.end_id
+                {self._where(ride_clauses + ["r.start_id IS NOT NULL", "r.start_id != ''"])}
+                UNION ALL
+                SELECT r.end_id AS station_id, {month_expression} AS ride_month,
+                       0 AS start_rides, 1 AS end_rides
+                FROM rides AS r
+                LEFT JOIN stations AS ss ON ss.id = r.start_id
+                LEFT JOIN stations AS es ON es.id = r.end_id
+                {self._where(ride_clauses + ["r.end_id IS NOT NULL", "r.end_id != ''"])}
+            ),
+            station_totals AS (
+                SELECT station_id, SUM(start_rides) AS departures,
+                       SUM(end_rides) AS arrivals,
+                       SUM(start_rides + end_rides) AS total_rides,
+                       SUM(CASE WHEN ride_month IN (12, 1, 2)
+                           THEN start_rides + end_rides ELSE 0 END) AS winter_rides,
+                       SUM(CASE WHEN ride_month BETWEEN 1 AND 12
+                           THEN start_rides + end_rides ELSE 0 END) AS seasonal_rides
+                FROM station_observations
+                GROUP BY station_id
             )
             SELECT
-                station_id,
-                station_name,
-                AVG(lat) AS lat,
-                AVG(lng) AS lng,
-                SUM(start_rides) AS departures,
-                SUM(end_rides) AS arrivals,
-                SUM(start_rides + end_rides) AS total_rides,
-                SUM(
-                    CASE WHEN ride_month IN (12, 1, 2)
-                    THEN start_rides + end_rides ELSE 0 END
-                ) AS winter_rides,
-                SUM(
-                    CASE WHEN ride_month BETWEEN 1 AND 12
-                    THEN start_rides + end_rides ELSE 0 END
-                ) AS seasonal_rides
-            FROM station_observations
-            GROUP BY station_id, station_name
-            HAVING AVG(lat) IS NOT NULL AND AVG(lng) IS NOT NULL
-            ORDER BY station_name, station_id
-        """
-        self._query_rows(query, (), "stations")
+                s.id AS station_id, s.name AS station_name, s.lat AS lat,
+                s."long" AS lng, COALESCE(t.departures, 0) AS departures,
+                COALESCE(t.arrivals, 0) AS arrivals,
+                COALESCE(t.total_rides, 0) AS total_rides,
+                COALESCE(t.winter_rides, 0) AS winter_rides,
+                COALESCE(t.seasonal_rides, 0) AS seasonal_rides
+            FROM stations AS s
+            LEFT JOIN station_totals AS t ON t.station_id = s.id
+            {self._where(station_filters)}
+            ORDER BY s.name, s.id
+            LIMIT ? OFFSET ?
+            """
+            rows = self._load_rows(query, (*values, *values, *station_values, limit + 1, offset))
+        except ValueError as error:
+            self._api_error(400, str(error))
+            return
+        except sqlite3.Error as error:
+            print(f"Station query failed: {error}")
+            self._api_error(500, "The station query failed.")
+            return
+        has_more = len(rows) > limit
+        self._send_json(
+            200,
+            {"stations": rows[:limit], "limit": limit, "offset": offset, "has_more": has_more},
+        )
+
+    def _rides(self, params: dict[str, list[str]]) -> None:
+        allowed = {
+            *RIDE_FIELDS.keys(), *RIDE_TIME_FIELDS.keys(), *COORDINATE_FIELDS.keys(),
+            "start_min_lat", "start_max_lat", "start_min_lng", "start_max_lng",
+            "end_min_lat", "end_max_lat", "end_min_lng", "end_max_lng",
+            "start_name", "end_name", "limit", "offset",
+        }
+        try:
+            self._validate_parameters(params, allowed)
+            limit = self._parse_integer(params, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT)
+            offset = self._parse_integer(params, "offset", 0, 0, 2_147_483_647)
+            clauses, values = self._ride_filters(params)
+            query = f"""
+                SELECT r.start_id, r.end_id, r.start_time, r.end_time,
+                       r.bike_number, r.member_type, r.bike_type, r.zip_code,
+                       r.gender, r.birth_year,
+                       ss.name AS start_name, ss.lat AS start_lat,
+                       ss."long" AS start_lng, es.name AS end_name,
+                       es.lat AS end_lat, es."long" AS end_lng
+                FROM rides AS r
+                LEFT JOIN stations AS ss ON ss.id = r.start_id
+                LEFT JOIN stations AS es ON es.id = r.end_id
+                {self._where(clauses)}
+                ORDER BY r.start_time, r.start_id, r.end_id
+                LIMIT ? OFFSET ?
+            """
+            rows = self._load_rows(query, (*values, limit + 1, offset))
+        except ValueError as error:
+            self._api_error(400, str(error))
+            return
+        except sqlite3.Error as error:
+            print(f"Ride query failed: {error}")
+            self._api_error(500, "The ride query failed.")
+            return
+        has_more = len(rows) > limit
+        self._send_json(
+            200,
+            {"rides": rows[:limit], "limit": limit, "offset": offset, "has_more": has_more},
+        )
 
     def _network(self, query_params: dict[str, list[str]]) -> None:
-        raw_limit = query_params.get("limit", [str(MAX_NETWORK_LIMIT)])[0]
+        allowed = {
+            *RIDE_FIELDS.keys(), *RIDE_TIME_FIELDS.keys(), *COORDINATE_FIELDS.keys(),
+            "start_min_lat", "start_max_lat", "start_min_lng", "start_max_lng",
+            "end_min_lat", "end_max_lat", "end_min_lng", "end_max_lng",
+            "start_name", "end_name", "limit", "offset", "threshold",
+        }
         try:
-            limit = int(raw_limit)
-        except ValueError:
-            self._api_error(400, "The limit must be an integer.")
-            return
-        if not 1 <= limit <= MAX_NETWORK_LIMIT:
-            self._api_error(
-                400,
-                f"The limit must be between 1 and {MAX_NETWORK_LIMIT}.",
-            )
+            self._validate_parameters(query_params, allowed)
+            limit = self._parse_integer(query_params, "limit", MAX_LIMIT, 1, MAX_LIMIT)
+            offset = self._parse_integer(query_params, "offset", 0, 0, 2_147_483_647)
+            threshold = self._parse_integer(query_params, "threshold", 1, 1, 2_147_483_647)
+            ride_clauses, values = self._ride_filters(query_params)
+        except ValueError as error:
+            self._api_error(400, str(error))
             return
 
-        query = """
+        query = f"""
             WITH normalized_rides AS (
                 SELECT
-                    CASE WHEN start_station_id < end_station_id
-                         THEN start_station_id ELSE end_station_id
+                    CASE WHEN r.start_id < r.end_id
+                         THEN r.start_id ELSE r.end_id
                     END AS station_a_id,
-                    CASE WHEN start_station_id < end_station_id
-                         THEN start_station_name ELSE end_station_name
+                    CASE WHEN r.start_id < r.end_id
+                         THEN ss.name ELSE es.name
                     END AS station_a_name,
-                    CASE WHEN start_station_id < end_station_id THEN
-                        CASE WHEN start_lat BETWEEN -90 AND 90
-                                  AND start_lng BETWEEN -180 AND 180
-                             THEN start_lat END
-                    ELSE
-                        CASE WHEN end_lat BETWEEN -90 AND 90
-                                  AND end_lng BETWEEN -180 AND 180
-                             THEN end_lat END
+                    CASE WHEN r.start_id < r.end_id
+                         THEN ss.lat ELSE es.lat
                     END AS station_a_lat,
-                    CASE WHEN start_station_id < end_station_id THEN
-                        CASE WHEN start_lat BETWEEN -90 AND 90
-                                  AND start_lng BETWEEN -180 AND 180
-                             THEN start_lng END
-                    ELSE
-                        CASE WHEN end_lat BETWEEN -90 AND 90
-                                  AND end_lng BETWEEN -180 AND 180
-                             THEN end_lng END
+                    CASE WHEN r.start_id < r.end_id
+                         THEN ss."long" ELSE es."long"
                     END AS station_a_lng,
-                    CASE WHEN start_station_id < end_station_id
-                         THEN end_station_id ELSE start_station_id
+                    CASE WHEN r.start_id < r.end_id
+                         THEN r.end_id ELSE r.start_id
                     END AS station_b_id,
-                    CASE WHEN start_station_id < end_station_id
-                         THEN end_station_name ELSE start_station_name
+                    CASE WHEN r.start_id < r.end_id
+                         THEN es.name ELSE ss.name
                     END AS station_b_name,
-                    CASE WHEN start_station_id < end_station_id THEN
-                        CASE WHEN end_lat BETWEEN -90 AND 90
-                                  AND end_lng BETWEEN -180 AND 180
-                             THEN end_lat END
-                    ELSE
-                        CASE WHEN start_lat BETWEEN -90 AND 90
-                                  AND start_lng BETWEEN -180 AND 180
-                             THEN start_lat END
+                    CASE WHEN r.start_id < r.end_id
+                         THEN es.lat ELSE ss.lat
                     END AS station_b_lat,
-                    CASE WHEN start_station_id < end_station_id THEN
-                        CASE WHEN end_lat BETWEEN -90 AND 90
-                                  AND end_lng BETWEEN -180 AND 180
-                             THEN end_lng END
-                    ELSE
-                        CASE WHEN start_lat BETWEEN -90 AND 90
-                                  AND start_lng BETWEEN -180 AND 180
-                             THEN start_lng END
+                    CASE WHEN r.start_id < r.end_id
+                         THEN es."long" ELSE ss."long"
                     END AS station_b_lng
-                FROM rides
-                WHERE start_station_id IS NOT NULL AND start_station_id != ''
-                  AND end_station_id IS NOT NULL AND end_station_id != ''
-                  AND start_station_id != end_station_id
+                FROM rides AS r
+                JOIN stations AS ss ON ss.id = r.start_id
+                JOIN stations AS es ON es.id = r.end_id
+                {self._where(ride_clauses + ["r.start_id IS NOT NULL", "r.start_id != ''",
+                                              "r.end_id IS NOT NULL", "r.end_id != ''",
+                                              "r.start_id != r.end_id"])}
             )
             SELECT
                 station_a_id,
@@ -278,28 +505,31 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 COUNT(*) AS ride_count
             FROM normalized_rides
             GROUP BY station_a_id, station_b_id
-            HAVING AVG(station_a_lat) BETWEEN -90 AND 90
+            HAVING COUNT(*) >= ?
+               AND AVG(station_a_lat) BETWEEN -90 AND 90
                AND AVG(station_a_lng) BETWEEN -180 AND 180
                AND AVG(station_b_lat) BETWEEN -90 AND 90
                AND AVG(station_b_lng) BETWEEN -180 AND 180
             ORDER BY ride_count DESC, station_a_id, station_b_id
-            LIMIT ?
+            LIMIT ? OFFSET ?
         """
-        self._query_rows(query, (limit,), "connections")
-
-    def _query_rows(
-        self,
-        query: str,
-        parameters: tuple[object, ...],
-        result_key: str,
-    ) -> None:
         try:
-            rows = self._load_rows(query, parameters)
+            rows = self._load_rows(query, (*values, threshold, limit + 1, offset))
         except sqlite3.Error as error:
-            print(f"Database query failed: {error}")
-            self._api_error(500, "The database query failed.")
+            print(f"Network query failed: {error}")
+            self._api_error(500, "The network query failed.")
             return
-        self._send_json(200, {result_key: rows})
+        has_more = len(rows) > limit
+        self._send_json(
+            200,
+            {
+                "connections": rows[:limit],
+                "threshold": threshold,
+                "limit": limit,
+                "offset": offset,
+                "has_more": has_more,
+            },
+        )
 
     def _load_rows(
         self,

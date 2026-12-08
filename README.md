@@ -8,89 +8,136 @@ The goal if this project is to analyze Bluebikes rides in the Boston area. The i
 
 ## The Data
 
-The data format has changed several times since Bluebikes began publishing ride data. The CSV files are stored as ZIP archives. The ride CSV columns are categorized below by the year and month ranges that use each format.
+Ride data is published as CSV files inside ZIP archives. `*` marks fields added; struck-through fields were removed from the preceding format.
 
-### 2011 - 2014: Legacy trip format
-These formats are used by all trip files from 2011 through 2014.
+## Build the data pipeline
 
-- Duration
-- Start date
-- End date
-- Start station number
-- Start station name
-- End station number
-- End station name
-- Bike number
-- Member type
-- Zip code
-- Gender
+Build a SQLite database containing normalized `rides` and `stations` tables:
 
-### 2015 - 2019 and January - April 2020: Station-coordinate trip format
-These columns are present in:
+```sh
+./pipeline --to-sql
+```
 
-- Every month from 2015 through 2019
-- January through April 2020
+By default, the command processes CSVs under `data/`, newest first, and writes
+`build/bluebikes.sqlite`. Pass a CSV path to process only that file:
 
-Columns:
+```sh
+./pipeline --to-sql data/2026/202610-bluebikes-tripdata.csv
+```
 
-- tripduration
-- starttime
-- stoptime
-- start station id
-- start station name
-- start station latitude
-- start station longitude
-- end station id
-- end station name
-- end station latitude
-- end station longitude
-- bikeid
-- usertype
-- birth year
-- gender
+The `stations` table contains `id`, `name`, `long`, and `lat`. The `rides`
+table contains `start_id`, `end_id`, `start_time`, `end_time`, `bike_number`,
+`member_type`, `bike_type`, `zip_code`, `gender`, and `birth_year`. Stations
+from rides are added automatically; new station IDs within 50 meters of an
+already-added station are mapped to that station ID. Missing zip codes and
+unrecognized genders are null; gender values are normalized to lowercase
+`male`/`female` (`1`/`Male` → `male`, `2`/`Female` → `female`). Missing birth
+years are `0`, and unspecified bike types are `classic`. See
+[MANUAL.md](./MANUAL.md) for details.
 
-### May 2020 - March 2023: Postal-code trip format
-These columns are present in:
+### 2011–2014 · Legacy trip format
 
-- May through December 2020
-- Every month from 2021 through 2022
-- January through March 2023
+<table>
+<tr>
+<td valign="top"><ul>
+<li>Duration</li>
+<li>Start date</li>
+<li>End date</li>
+<li>Start station number</li>
+<li>Start station name</li>
+<li>End station number</li>
+</ul></td>
+<td valign="top"><ul>
+<li>End station name</li>
+<li>Bike number</li>
+<li>Member type</li>
+<li>Zip code</li>
+<li>Gender</li>
+</ul></td>
+</tr>
+</table>
 
-Columns:
+### 2015–April 2020 · Station-coordinate trip format
+Applies to 2015–2019 and January–April 2020.
 
-- tripduration
-- starttime
-- stoptime
-- start station id
-- start station name
-- start station latitude
-- start station longitude
-- end station id
-- end station name
-- end station latitude
-- end station longitude
-- bikeid
-- usertype
-- postal code
+<table>
+<tr>
+<td valign="top"><ul>
+<li>tripduration</li>
+<li>starttime</li>
+<li>stoptime</li>
+<li>start station id</li>
+<li>start station name</li>
+<li>end station id</li>
+<li>end station name</li>
+<li>bikeid</li>
+</ul></td>
+<td valign="top"><ul>
+<li>usertype</li>
+<li>gender</li>
+<li><del>zip code</del></li>
+<li>end station latitude*</li>
+<li>end station longitude*</li>
+<li>start station latitude*</li>
+<li>start station longitude*</li>
+<li>birth year*</li>
+</ul></td>
+</tr>
+</table>
 
-### April 2023 - 2024: Modern ride format
-These columns are present in:
+### May 2020–March 2023 · Postal-code trip format
+Applies to May–December 2020, all of 2021–2022, and January–March 2023.
 
-- April through December 2023
-- Every available month from 2024
+<table>
+<tr>
+<td valign="top"><ul>
+<li>tripduration</li>
+<li>starttime</li>
+<li>stoptime</li>
+<li>start station id</li>
+<li>start station name</li>
+<li>start station latitude</li>
+<li>start station longitude</li>
+<li>end station id</li>
+</ul></td>
+<td valign="top"><ul>
+<li>end station name</li>
+<li>end station latitude</li>
+<li>end station longitude</li>
+<li>bikeid</li>
+<li>usertype</li>
+<li><del>birth year</del></li>
+<li><del>gender</del></li>
+<li>postal code*</li>
+</ul></td>
+</tr>
+</table>
 
-Columns:
+### April 2023–2024 · Modern ride format
+Applies to April–December 2023 and every available month in 2024. New rideable type added for new Ebike rollout.
 
-- ride_id
-- rideable_type
-- started_at
-- ended_at
-- start_station_name
-- start_station_id
-- end_station_name
-- end_station_id
-- start_lat
-- start_lng
-- end_lat
-- end_lng
-- member_casual
+<table>
+<tr>
+<td valign="top"><ul>
+<li>started_at</li>
+<li>ended_at</li>
+<li>start_station_name</li>
+<li>start_station_id</li>
+<li>end_station_name</li>
+<li>end_station_id</li>
+<li>start_lat</li>
+<li>start_lng</li>
+<li>end_lat</li>
+</ul></td>
+<td valign="top"><ul>
+<li>end_lng</li>
+<li>member_casual</li>
+<li><del>tripduration</del></li>
+<li><del>bikeid</del></li>
+<li><del>usertype</del></li>
+<li><del>postal code</del></li>
+<li>ride_id*</li>
+<li>rideable_type*</li>
+</ul></td>
+</tr>
+</table>

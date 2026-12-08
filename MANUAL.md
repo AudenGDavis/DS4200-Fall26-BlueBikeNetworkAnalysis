@@ -1,61 +1,38 @@
 # Bluebikes data pipeline manual
 
-Run commands from the repository root. The `pipeline` shell wrapper forwards
-arguments to the Python data pipeline. Set `PYTHON` to use a specific Python
-executable.
+Run commands from the repository root. The pipeline uses Python's standard
+library and builds a SQLite database at `build/bluebikes.sqlite`.
+
+## Build the database
 
 ```sh
-./pipeline manual
 ./pipeline --help
-./pipeline merge --help
-./pipeline to-sqlite --help
+./pipeline --to-sql
 ```
 
-## Merge and normalize data
-
-Merge CSV files into one normalized CSV. With no options, the pipeline
-reads from `data/` and writes `build/rides.csv`.
+By default, the command scans CSV files under `data/`. To process one CSV
+instead, pass its path after the command. An optional output path can be
+provided for the SQLite database:
 
 ```sh
-./pipeline merge
-./pipeline merge --input data/2024 --output build/2024-rides.csv
-./pipeline merge --from-date 2019-01-01 --through-date 2024-12-31
+./pipeline --to-sql data/2026/202610-bluebikes-tripdata.csv
+./pipeline --to-sql data/2026/202610-bluebikes-tripdata.csv --output build/october.sqlite
 ```
 
-Available merge options:
+Each run builds a fresh database and replaces the database at the output path.
+CSV files are processed newest-first, and rows are streamed into SQLite rather
+than held in memory.
 
-- `--input PATH`: source CSV file or directory of CSV files (default: `data/`).
-- `--output PATH`: output CSV (default: `build/rides.csv`).
-- `--from-date YYYY-MM-DD`, `--through-date YYYY-MM-DD`: inclusive start-date
-  range.
-- `--member-type member|casual`: keep a rider type; repeat to select both.
-- `--min-duration SECONDS`, `--max-duration SECONDS`: inclusive duration range.
-- `--require-stations`: drop rows missing station IDs or names.
-- `--require-coordinates`: drop rows with missing or out-of-range coordinates.
-- `--drop-invalid-times`: drop rows without parseable start/end timestamps.
-- `--overwrite`: replace an existing output file.
+The database contains two tables:
 
-The merged CSV uses a common set of columns across historical schemas. Fields
-not present in a source file are left blank. Each row also records its source in
-`source_file`.
+- `stations`: `id`, `name`, `long`, `lat`
+- `rides`: `start_id`, `end_id`, `start_time`, `end_time`, `bike_number`,
+  `member_type`, `bike_type`, `zip_code`, `gender`, `birth_year`
 
-## Create a SQLite database
-
-Import the normalized CSV into SQLite. The default database path is
-`build/rides.sqlite`.
-
-```sh
-./pipeline to-sqlite --input build/rides.csv
-./pipeline to-sqlite --input build/rides.csv --output build/bluebikes.sqlite
-```
-
-Available SQLite options:
-
-- `--input PATH`: normalized CSV from the merge step (required).
-- `--output PATH`: SQLite database (default: `build/rides.sqlite`).
-- `--table NAME`: table name (default: `rides`).
-- `--batch-size NUMBER`: rows per insert batch (default: `10000`).
-- `--overwrite`: replace an existing database file.
-
-The pipeline uses Python's standard library; no third-party packages are
-required.
+The pipeline reads station CSVs as well as ride CSVs. It also adds stations
+found in ride files. If a new station is within 50 meters of a station already
+added, rides use the already-added station ID. Missing station coordinates
+remain null. Gender values are normalized to lowercase `male` or `female`
+(`1`/`Male` and `2`/`Female`); `0` and unrecognized values are null. Missing
+zip codes are null, missing birth years are `0`, and unspecified bike types
+are `classic`; electric bikes are stored as `electric`.

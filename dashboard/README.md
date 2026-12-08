@@ -8,8 +8,7 @@ Create `js/CARTO-API-KEY` with your CARTO API key as its only content. This
 file is ignored by Git. Generate the local database if needed:
 
 ```sh
-./pipeline merge
-./pipeline to-sqlite --input build/rides.csv --output build/bluebikes.sqlite
+./pipeline --to-sql
 ```
 
 From the repository root, start the server with:
@@ -61,3 +60,47 @@ combined ride count. Voronoi partitions the current map view into regions
 nearest to each station, colors them by all-time station trips, and updates
 after map movement or resizing. It also merges station records within 70 meters
 and lists the merged members and combined traffic in each region's tooltip.
+
+## Local API
+
+The browser uses JSON endpoints; SQL remains inside the local server. All
+endpoints accept GET requests and return an error object with an appropriate
+HTTP status for invalid filters. Ride and station responses are paginated with
+`limit` (default 1,000, maximum 10,000), `offset` (default 0), and `has_more`.
+
+- `GET /api/stations`: station metadata and ride counts (`departures`,
+  `arrivals`, `total_rides`, `winter_rides`, and `seasonal_rides`).
+- `GET /api/station-counts`: same station count response, with the option to
+  filter the rides being counted.
+- `GET /api/rides`: ride rows with start/end station names and coordinates.
+- `GET /api/network`: undirected station-pair counts for the network graph.
+  `threshold` is the minimum pair ride count (default 1); `limit` defaults to
+  10,000.
+- `GET /api/health`: reports whether the SQLite rides and stations tables can
+  be opened.
+
+Filters are query parameters and can be combined. Station filters include
+`id`, `name` (case-insensitive substring), `lat`, `long`, and station bounds
+`min_lat`, `max_lat`, `min_lng`, `max_lng`. Ride filters include exact
+`start_id`, `end_id`, `bike_number`, `member_type`, `bike_type`, `zip_code`,
+`gender`, and `birth_year`; timestamp ranges `start_time_from`,
+`start_time_to`, `end_time_from`, `end_time_to`; and start/end coordinate
+filters. Coordinate filters support exact `start_lat`, `start_lng`, `end_lat`,
+`end_lng` or bounds such as `start_min_lat`, `start_max_lat`,
+`start_min_lng`, `start_max_lng` (and the corresponding `end_` parameters).
+`start_name` and `end_name` filter by case-insensitive station-name substring.
+Use `null` for an exact filter to select rows whose field is SQL NULL. A
+date-only `*_to` timestamp is inclusive through the end of that day.
+
+For example:
+
+```text
+/api/rides?start_time_from=2025-01-01&start_time_to=2025-01-31&bike_type=electric
+/api/stations?min_lat=42.3&max_lat=42.4&min_lng=-71.2&max_lng=-71.0
+/api/station-counts?member_type=member&start_time_from=2024-01-01
+/api/network?threshold=100&bike_type=classic
+```
+
+The JavaScript client exposes these as `BB.api.getStations(filters)`,
+`getStationCounts(filters)`, `getRides(filters)`, and `getNetwork(filters)`.
+Filter values are encoded as URL query parameters.

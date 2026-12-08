@@ -36,12 +36,35 @@ BB.api = {
     return result;
   },
 
-  async getStations() {
-    return this.getJson("/api/stations");
+  async getStations(filters = {}) {
+    return this.getJson(this.buildQuery("/api/stations", filters));
   },
 
-  async getNetwork(limit = 20000) {
-    return this.getJson(`/api/network?limit=${encodeURIComponent(limit)}`);
+  async getStationCounts(filters = {}) {
+    return this.getJson(this.buildQuery("/api/station-counts", filters));
+  },
+
+  async getRides(filters = {}) {
+    return this.getJson(this.buildQuery("/api/rides", filters));
+  },
+
+  async getNetwork(filters = {}, extraFilters = {}) {
+    const options =
+      typeof filters === "number"
+        ? { limit: filters, ...extraFilters }
+        : { limit: 10000, ...filters };
+    return this.getJson(this.buildQuery("/api/network", options));
+  },
+
+  buildQuery(path, filters) {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(filters)) {
+      if (value !== undefined && value !== null && value !== "") {
+        query.set(key, String(value));
+      }
+    }
+    const serialized = query.toString();
+    return serialized ? `${path}?${serialized}` : path;
   },
 
   async getJson(path) {
