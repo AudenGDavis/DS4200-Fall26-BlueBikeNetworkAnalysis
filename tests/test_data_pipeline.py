@@ -7,7 +7,7 @@ from io import StringIO
 from pathlib import Path
 
 from scripts.local_server import DashboardHandler
-from scripts.data_pipeline import build_database
+from scripts.data_pipeline import build_database, build_parser
 
 
 RIDE_HEADERS = [
@@ -81,6 +81,17 @@ class DataPipelineTests(unittest.TestCase):
                     "SELECT start_id, bike_type, zip_code, gender, birth_year, member_type "
                     "FROM rides ORDER BY start_time"
                 ).fetchall()
+                station_connections = connection.execute(
+                    "SELECT station_one, station_two, number_to_one, number_to_from "
+                    "FROM connections ORDER BY station_one, station_two"
+                ).fetchall()
+                connection_columns = [
+                    row[1] for row in connection.execute("PRAGMA table_info(connections)")
+                ]
+                has_network_edges = connection.execute(
+                    "SELECT 1 FROM sqlite_master "
+                    "WHERE type = 'table' AND name = 'network_edges'"
+                ).fetchone()
 
             self.assertEqual(
                 stations,
@@ -98,6 +109,15 @@ class DataPipelineTests(unittest.TestCase):
                     ("classic", "classic", None, None, 0, "casual"),
                 ],
             )
+            self.assertEqual(
+                station_connections,
+                [("classic", "dest", 1, 0), ("dest", "new", 0, 2)],
+            )
+            self.assertEqual(
+                connection_columns,
+                ["station_one", "station_two", "number_to_one", "number_to_from"],
+            )
+            self.assertIsNone(has_network_edges)
 
     def test_csv_argument_limits_input_to_that_file(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -124,6 +144,57 @@ class DataPipelineTests(unittest.TestCase):
                 self.assertEqual(
                     connection.execute("SELECT COUNT(*) FROM rides").fetchone()[0],
                     1,
+                )
+
+    def test_multiple_csv_paths_are_compiled_newest_first(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            data_dir = Path(temp_dir) / "data"
+            data_dir.mkdir()
+            older = data_dir / "202501-rides.csv"
+            newer = data_dir / "202502-rides.csv"
+            database = Path(temp_dir) / "rides.sqlite"
+            write_rides(
+                older,
+                [[
+                    "ride-old", "classic_bike", "2025-01-01 10:00:00",
+                    "2025-01-01 10:10:00", "Old Station", "shared", "Destination",
+                    "dest", "42.0", "-71.0", "42.01", "-71.0", "member",
+                ]],
+            )
+            write_rides(
+                newer,
+                [[
+                    "ride-new", "classic_bike", "2025-02-01 10:00:00",
+                    "2025-02-01 10:10:00", "New Station", "shared", "Destination",
+                    "dest", "42.0", "-71.0", "42.01", "-71.0", "member",
+                ]],
+            )
+
+            args = build_parser().parse_args(
+                [
+                    "--to-sql",
+                    str(older),
+                    str(newer),
+                    "--output",
+                    str(database),
+                ]
+            )
+            progress = StringIO()
+            with redirect_stderr(progress):
+                totals = build_database(args.inputs, args.output)
+
+            self.assertEqual(totals["rides_written"], 2)
+            self.assertEqual(progress.getvalue().count("Processed "), 2)
+            with sqlite3.connect(database) as connection:
+                self.assertEqual(
+                    connection.execute("SELECT COUNT(*) FROM rides").fetchone()[0],
+                    2,
+                )
+                self.assertEqual(
+                    connection.execute(
+                        "SELECT name FROM stations WHERE id = 'shared'"
+                    ).fetchone()[0],
+                    "New Station",
                 )
 
     def test_imports_station_snapshot_and_legacy_ride_schema(self) -> None:
@@ -257,6 +328,264 @@ class DataPipelineTests(unittest.TestCase):
             self.assertEqual(responses[-1][0], 200)
             self.assertEqual(responses[-1][1]["connections"][0]["ride_count"], 1)
 
+            handler._connections({"station_one": ["end"]})
+            self.assertEqual(responses[-1][0], 200)
+            self.assertEqual(
+                responses[-1][1]["connections"],
+                [
+                    {
+                        "station_one": "end",
+                        "station_two": "start",
+                        "number_to_one": 0,
+                        "number_to_from": 1,
+                    }
+                ],
+            )
+
+    def test_playback_histograms_and_ride_queries_use_time_index(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "202501-rides.csv"
+            database = Path(temp_dir) / "rides.sqlite"
+            write_rides(
+                source,
+                [
+                    [
+                        "ride-1", "classic_bike", "2025-01-01 09:10:00",
+                        "2025-01-01 09:20:00", "Station A", "A", "Station B",
+                        "B", "42.0", "-71.0", "42.01", "-71.0", "member",
+                    ],
+                    [
+                        "ride-2", "classic_bike", "2025-01-01 09:40:00",
+                        "2025-01-01 09:50:00", "Station A", "A", "Station B",
+                        "B", "42.0", "-71.0", "42.01", "-71.0", "member",
+                    ],
+                    [
+                        "ride-3", "classic_bike", "2025-01-01 10:15:00",
+                        "2025-01-01 10:25:00", "Station B", "B", "Station A",
+                        "A", "42.01", "-71.0", "42.0", "-71.0", "member",
+                    ],
+                    [
+                        "ride-4", "classic_bike", "2025-01-02 09:35:00",
+                        "2025-01-02 09:45:00", "Station A", "A", "Station B",
+                        "B", "42.0", "-71.0", "42.01", "-71.0", "member",
+                    ],
+                    [
+                        "ride-5", "classic_bike", "2025-02-01 09:00:00",
+                        "2025-02-01 09:10:00", "Station B", "B", "Station A",
+                        "A", "42.01", "-71.0", "42.0", "-71.0", "member",
+                    ],
+                ],
+            )
+            build_database(source, database)
+
+            handler = object.__new__(DashboardHandler)
+            handler.database_path = database
+            responses: list[tuple[int, dict[str, object]]] = []
+            handler._send_json = lambda status, payload: responses.append((status, payload))
+            original_load_rows = handler._load_rows
+            captured_queries: list[tuple[str, tuple[object, ...]]] = []
+
+            def capture_query(
+                query: str,
+                parameters: tuple[object, ...],
+            ) -> list[dict[str, object]]:
+                captured_queries.append((query, parameters))
+                return original_load_rows(query, parameters)
+
+            handler._load_rows = capture_query
+            handler._playback_bins({"level": ["month"]})
+            self.assertEqual(responses[-1][0], 200)
+            self.assertEqual(
+                responses[-1][1]["bins"],
+                [
+                    {"key": "2025-01", "label": "2025-01", "count": 4},
+                    {"key": "2025-02", "label": "2025-02", "count": 1},
+                ],
+            )
+
+            handler._playback_bins({"level": ["day"], "month": ["2025-01"]})
+            january_days = responses[-1][1]["bins"]
+            self.assertEqual(january_days[0], {
+                "key": "2025-01-01",
+                "label": "1",
+                "count": 3,
+            })
+            self.assertEqual(january_days[1]["count"], 1)
+            self.assertEqual(len(january_days), 31)
+
+            handler._playback_bins({"level": ["hour"], "date": ["2025-01-01"]})
+            hours = responses[-1][1]["bins"]
+            self.assertEqual(hours[9], {
+                "key": "09",
+                "label": "9 AM",
+                "count": 2,
+            })
+            self.assertEqual(hours[10]["count"], 1)
+            self.assertEqual(len(hours), 24)
+
+            histogram_query, histogram_parameters = captured_queries[-1]
+            with sqlite3.connect(database) as connection:
+                connection.create_function("normalized_timestamp", 1, lambda value: value)
+                plan = connection.execute(
+                    f"EXPLAIN QUERY PLAN {histogram_query}",
+                    histogram_parameters,
+                ).fetchall()
+            self.assertTrue(
+                any("rides_start_time_idx" in row[3] for row in plan),
+                plan,
+            )
+
+            handler._rides(
+                {
+                    "start_time_from": ["2025-01-01 09:00:00"],
+                    "start_time_to": ["2025-01-01 09:59:59.999999"],
+                    "limit": ["10000"],
+                }
+            )
+            self.assertEqual(responses[-1][0], 200)
+            self.assertEqual(len(responses[-1][1]["rides"]), 2)
+            ride_query, ride_parameters = captured_queries[-1]
+            with sqlite3.connect(database) as connection:
+                ride_plan = connection.execute(
+                    f"EXPLAIN QUERY PLAN {ride_query}",
+                    ride_parameters,
+                ).fetchall()
+            self.assertTrue(
+                any("rides_start_time_idx" in row[3] for row in ride_plan),
+                ride_plan,
+            )
+
+            handler._rides(
+                {
+                    "start_time_from": ["2014-01-01"],
+                    "start_time_to": ["2025-01-01"],
+                }
+            )
+            self.assertEqual(responses[-1][0], 200)
+            self.assertEqual(len(responses[-1][1]["rides"]), 3)
+            self.assertIn(
+                "normalized_timestamp(r.start_time)",
+                captured_queries[-1][0],
+            )
+
+    def test_network_adds_both_directional_connection_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "202501-rides.csv"
+            database = Path(temp_dir) / "rides.sqlite"
+            write_rides(
+                source,
+                [
+                    [
+                        "ride-1", "classic_bike", "2025-01-01 10:00:00",
+                        "2025-01-01 10:10:00", "Station A", "A", "Station B",
+                        "B", "42.0", "-71.0", "42.01", "-71.0", "member",
+                    ],
+                    [
+                        "ride-2", "classic_bike", "2025-01-01 11:00:00",
+                        "2025-01-01 11:10:00", "Station B", "B", "Station A",
+                        "A", "42.01", "-71.0", "42.0", "-71.0", "member",
+                    ],
+                ],
+            )
+            build_database(source, database)
+
+            handler = object.__new__(DashboardHandler)
+            handler.database_path = database
+            responses: list[tuple[int, dict[str, object]]] = []
+            handler._send_json = lambda status, payload: responses.append((status, payload))
+
+            handler._connections({})
+            self.assertEqual(responses[-1][0], 200)
+            self.assertEqual(
+                responses[-1][1]["connections"],
+                [
+                    {
+                        "station_one": "A",
+                        "station_two": "B",
+                        "number_to_one": 1,
+                        "number_to_from": 1,
+                    }
+                ],
+            )
+
+            handler._network({"threshold": ["2"]})
+            self.assertEqual(responses[-1][0], 200)
+            self.assertEqual(len(responses[-1][1]["connections"]), 1)
+            self.assertEqual(responses[-1][1]["connections"][0]["ride_count"], 2)
+
+    def test_network_date_range_uses_start_time_index(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "202501-rides.csv"
+            database = Path(temp_dir) / "rides.sqlite"
+            write_rides(
+                source,
+                [
+                    [
+                        "ride-1", "classic_bike", "2025-01-15 10:00:00",
+                        "2025-01-15 10:10:00", "Station A", "A", "Station B",
+                        "B", "42.0", "-71.0", "42.01", "-71.0", "member",
+                    ],
+                    [
+                        "ride-2", "classic_bike", "2025-02-01 10:00:00",
+                        "2025-02-01 10:10:00", "Station B", "B", "Station A",
+                        "A", "42.01", "-71.0", "42.0", "-71.0", "member",
+                    ],
+                ],
+            )
+            build_database(source, database)
+
+            handler = object.__new__(DashboardHandler)
+            handler.database_path = database
+            responses: list[tuple[int, dict[str, object]]] = []
+            handler._send_json = lambda status, payload: responses.append((status, payload))
+            original_load_rows = handler._load_rows
+            captured_queries: list[tuple[str, tuple[object, ...]]] = []
+
+            def capture_query(
+                query: str,
+                parameters: tuple[object, ...],
+            ) -> list[dict[str, object]]:
+                if "WITH normalized_rides AS" in query:
+                    captured_queries.append((query, parameters))
+                return original_load_rows(query, parameters)
+
+            handler._load_rows = capture_query
+            handler._network(
+                {
+                    "start_time_from": ["2025-01-01"],
+                    "start_time_to": ["2025-01-31"],
+                }
+            )
+            self.assertEqual(responses[-1][0], 200)
+            self.assertEqual(
+                responses[-1][1]["connections"][0]["ride_count"],
+                1,
+            )
+
+            query, parameters = captured_queries[-1]
+            with sqlite3.connect(database) as connection:
+                plan = connection.execute(
+                    f"EXPLAIN QUERY PLAN {query}",
+                    parameters,
+                ).fetchall()
+            self.assertTrue(
+                any("rides_start_time_idx" in row[3] for row in plan),
+                plan,
+            )
+
+            handler._network(
+                {
+                    "start_time_from": ["2014-01-01"],
+                    "start_time_to": ["2025-01-31"],
+                }
+            )
+            self.assertEqual(responses[-1][0], 200)
+            self.assertIn("normalized_timestamp(r.start_time)", captured_queries[-1][0])
+            self.assertEqual(
+                responses[-1][1]["connections"][0]["ride_count"],
+                1,
+            )
+
     def test_server_filters_rides_and_stations_and_applies_network_threshold(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             source = Path(temp_dir) / "202501-rides.csv"
@@ -323,10 +652,62 @@ class DataPipelineTests(unittest.TestCase):
             self.assertEqual(responses[-1][0], 200)
             self.assertEqual(responses[-1][1]["stations"][0]["departures"], 1)
 
+            handler._station_counts({})
+            self.assertEqual(responses[-1][0], 200)
+            start_station = next(
+                station
+                for station in responses[-1][1]["stations"]
+                if station["station_id"] == "start"
+            )
+            self.assertEqual(start_station["departures"], 2)
+            self.assertEqual(start_station["arrivals"], 0)
+
+            handler._station_counts(
+                {
+                    "start_time_from": ["2025-02-01"],
+                    "start_time_to": ["2025-02-28"],
+                }
+            )
+            self.assertEqual(responses[-1][0], 200)
+            start_station = next(
+                station
+                for station in responses[-1][1]["stations"]
+                if station["station_id"] == "start"
+            )
+            self.assertEqual(start_station["departures"], 1)
+
             handler._network({"threshold": ["2"]})
             self.assertEqual(responses[-1][0], 200)
             self.assertEqual(len(responses[-1][1]["connections"]), 1)
             self.assertEqual(responses[-1][1]["connections"][0]["ride_count"], 2)
+
+            handler._network({"threshold": ["2"], "bike_type": ["classic"]})
+            self.assertEqual(responses[-1][0], 200)
+            self.assertEqual(responses[-1][1]["connections"], [])
+
+            handler._network(
+                {
+                    "threshold": ["1"],
+                    "bbox_south": ["41.99"],
+                    "bbox_north": ["42.015"],
+                    "bbox_west": ["-71.01"],
+                    "bbox_east": ["-70.99"],
+                }
+            )
+            self.assertEqual(responses[-1][0], 200)
+            self.assertEqual(len(responses[-1][1]["connections"]), 1)
+            self.assertEqual(responses[-1][1]["connections"][0]["ride_count"], 2)
+
+            handler._network({"threshold": ["2"]})
+            self.assertEqual(responses[-1][0], 200)
+            self.assertEqual(len(responses[-1][1]["connections"]), 1)
+            self.assertEqual(responses[-1][1]["connections"][0]["ride_count"], 2)
+
+            handler._network({"bbox_south": ["42"]})
+            self.assertEqual(
+                responses[-1],
+                (400, {"error": "All four bbox parameters must be supplied together."}),
+            )
 
             handler._rides({"limit": ["0"]})
             self.assertEqual(responses[-1], (400, {"error": "limit must be between 1 and 10000."}))

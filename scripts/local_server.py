@@ -4,9 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import calendar
 import json
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -146,9 +147,13 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         elif request.path == "/api/stations":
             self._stations(parse_qs(request.query))
         elif request.path == "/api/station-counts":
-            self._stations(parse_qs(request.query))
+            self._station_counts(parse_qs(request.query))
+        elif request.path == "/api/playback-bins":
+            self._playback_bins(parse_qs(request.query))
         elif request.path == "/api/rides":
             self._rides(parse_qs(request.query))
+        elif request.path == "/api/connections":
+            self._connections(parse_qs(request.query))
         elif request.path == "/api/network":
             self._network(parse_qs(request.query))
         else:
@@ -402,6 +407,230 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             {"stations": rows[:limit], "limit": limit, "offset": offset, "has_more": has_more},
         )
 
+    def _station_counts(self, params: dict[str, list[str]]) -> None:
+        fast_parameters = {"limit", "offset", "start_time_from", "start_time_to"}
+        if set(params) - fast_parameters:
+            self._stations(params)
+            return
+
+        try:
+            self._validate_parameters(params, fast_parameters)
+            limit = self._parse_integer(params, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT)
+            offset = self._parse_integer(params, "offset", 0, 0, 2_147_483_647)
+            start_time = self._single_parameter(params, "start_time_from")
+            end_time = self._single_parameter(params, "start_time_to")
+            conditions: list[str] = []
+            values: list[object] = []
+            if start_time is not None or end_time is not None:
+                normalized_start = normalize_timestamp(start_time) if start_time else None
+                normalized_end = normalize_timestamp(end_time) if end_time else None
+                if (start_time is not None and normalized_start is None) or (
+                    end_time is not None and normalized_end is None
+                ):
+                    raise ValueError("start_time_from and start_time_to must be valid timestamps.")
+                if normalized_start and normalized_start < "2015-01-01":
+                    self._stations(params)
+                    return
+                if normalized_end and normalized_end < "2015-01-01":
+                    self._stations(params)
+                    return
+                if normalized_start and normalized_end and normalized_start > normalized_end:
+                    raise ValueError("start_time_from must be on or before start_time_to.")
+                if normalized_start is not None:
+                    conditions.append("r.start_time >= ?")
+                    values.append(normalized_start)
+                if normalized_end is not None:
+                    if end_time and " " not in end_time and "T" not in end_time:
+                        normalized_end = f"{normalized_end[:10]} 23:59:59.999999"
+                    conditions.append("r.start_time <= ?")
+                    values.append(normalized_end)
+
+            index_name = "rides_start_time_idx" if conditions else "rides_start_id_idx"
+            end_index_name = "rides_start_time_idx" if conditions else "rides_end_id_idx"
+            time_filter = f"AND {' AND '.join(conditions)}" if conditions else ""
+            query = f"""
+                WITH station_counts AS (
+                    SELECT station_id, SUM(departures) AS departures,
+                           SUM(arrivals) AS arrivals
+                    FROM (
+                        SELECT r.start_id AS station_id, COUNT(*) AS departures,
+                               0 AS arrivals
+                        FROM rides AS r INDEXED BY {index_name}
+                        WHERE r.start_id IS NOT NULL AND r.start_id != ''
+                          {time_filter}
+                        GROUP BY r.start_id
+                        UNION ALL
+                        SELECT r.end_id AS station_id, 0 AS departures,
+                               COUNT(*) AS arrivals
+                        FROM rides AS r INDEXED BY {end_index_name}
+                        WHERE r.end_id IS NOT NULL AND r.end_id != ''
+                          {time_filter}
+                        GROUP BY r.end_id
+                    )
+                    GROUP BY station_id
+                )
+                SELECT s.id AS station_id, s.name AS station_name,
+                       s.lat AS lat, s."long" AS lng,
+                       COALESCE(c.departures, 0) AS departures,
+                       COALESCE(c.arrivals, 0) AS arrivals,
+                       COALESCE(c.departures, 0) + COALESCE(c.arrivals, 0)
+                           AS total_rides
+                FROM stations AS s
+                LEFT JOIN station_counts AS c ON c.station_id = s.id
+                ORDER BY s.name, s.id
+                LIMIT ? OFFSET ?
+            """
+            rows = self._load_rows(
+                query,
+                (*values, *values, limit + 1, offset),
+            )
+        except ValueError as error:
+            self._api_error(400, str(error))
+            return
+        except sqlite3.Error as error:
+            print(f"Station count query failed: {error}")
+            self._api_error(500, "The station count query failed.")
+            return
+        has_more = len(rows) > limit
+        self._send_json(
+            200,
+            {
+                "stations": rows[:limit],
+                "limit": limit,
+                "offset": offset,
+                "has_more": has_more,
+            },
+        )
+
+    def _playback_bins(self, params: dict[str, list[str]]) -> None:
+        try:
+            self._validate_parameters(params, {"level", "month", "date"})
+            level = self._single_parameter(params, "level")
+            if level == "month":
+                if "month" in params or "date" in params:
+                    raise ValueError("Month bins do not accept month or date filters.")
+                rows = self._load_rows(
+                    """
+                    SELECT month_key AS key, COUNT(*) AS count
+                    FROM (
+                        SELECT CASE
+                            WHEN substr(r.start_time, 5, 1) = '-'
+                                THEN substr(r.start_time, 1, 7)
+                            ELSE substr(
+                                normalized_timestamp(r.start_time), 1, 7
+                            )
+                        END AS month_key
+                        FROM rides AS r
+                    )
+                    WHERE month_key IS NOT NULL AND month_key != ''
+                    GROUP BY month_key
+                    ORDER BY month_key
+                    """,
+                    (),
+                )
+                bins = [
+                    {"key": row["key"], "label": row["key"], "count": row["count"]}
+                    for row in rows
+                ]
+                self._send_json(200, {"level": level, "bins": bins})
+                return
+
+            if level == "day":
+                if "date" in params:
+                    raise ValueError("Day bins require a month, not a date.")
+                month = self._single_parameter(params, "month")
+                if month is None:
+                    raise ValueError("Day bins require a month in YYYY-MM format.")
+                try:
+                    month_start = date.fromisoformat(f"{month}-01")
+                except ValueError as error:
+                    raise ValueError("month must be a valid YYYY-MM value.") from error
+                if month != month_start.strftime("%Y-%m"):
+                    raise ValueError("month must be a valid YYYY-MM value.")
+                start_date = month_start
+                if month_start.month == 12:
+                    end_date = date(month_start.year + 1, 1, 1)
+                else:
+                    end_date = date(month_start.year, month_start.month + 1, 1)
+                group_position = 9
+                bin_count = calendar.monthrange(month_start.year, month_start.month)[1]
+                selected_value = month
+                filter_name = "month"
+            elif level == "hour":
+                if "month" in params:
+                    raise ValueError("Hour bins require a date, not a month.")
+                selected_value = self._single_parameter(params, "date")
+                if selected_value is None:
+                    raise ValueError("Hour bins require a date in YYYY-MM-DD format.")
+                try:
+                    start_date = date.fromisoformat(selected_value)
+                except ValueError as error:
+                    raise ValueError("date must be a valid YYYY-MM-DD value.") from error
+                if selected_value != start_date.isoformat():
+                    raise ValueError("date must be a valid YYYY-MM-DD value.")
+                end_date = date.fromordinal(start_date.toordinal() + 1)
+                group_position = 12
+                bin_count = 24
+                filter_name = "date"
+            else:
+                raise ValueError("level must be month, day, or hour.")
+
+            start_timestamp = datetime.combine(start_date, datetime.min.time()).isoformat(
+                sep=" "
+            )
+            end_timestamp = datetime.combine(end_date, datetime.min.time()).isoformat(
+                sep=" "
+            )
+            if start_date >= date(2015, 1, 1):
+                time_filter = "r.start_time >= ? AND r.start_time < ?"
+            else:
+                time_filter = (
+                    "normalized_timestamp(r.start_time) >= ? AND "
+                    "normalized_timestamp(r.start_time) < ?"
+                )
+            rows = self._load_rows(
+                f"""
+                SELECT substr(normalized_timestamp(r.start_time), {group_position}, 2)
+                           AS key,
+                       COUNT(*) AS count
+                FROM rides AS r
+                WHERE {time_filter}
+                GROUP BY key
+                ORDER BY key
+                """,
+                (start_timestamp, end_timestamp),
+            )
+            counts = {int(row["key"]): row["count"] for row in rows if row["key"]}
+            if level == "day":
+                bins = [
+                    {
+                        "key": f"{selected_value}-{day:02d}",
+                        "label": str(day),
+                        "count": counts.get(day, 0),
+                    }
+                    for day in range(1, bin_count + 1)
+                ]
+            else:
+                bins = [
+                    {
+                        "key": f"{hour:02d}",
+                        "label": datetime.strptime(f"{hour:02d}", "%H").strftime(
+                            "%I %p"
+                        ).lstrip("0"),
+                        "count": counts.get(hour, 0),
+                    }
+                    for hour in range(bin_count)
+                ]
+            self._send_json(
+                200,
+                {"level": level, filter_name: selected_value, "bins": bins},
+            )
+        except ValueError as error:
+            self._api_error(400, str(error))
+        except sqlite3.Error as error:
+            print(f"Playback histogram query failed: {error}")
+            self._api_error(500, "The playback histogram query failed.")
+
     def _rides(self, params: dict[str, list[str]]) -> None:
         allowed = {
             *RIDE_FIELDS.keys(), *RIDE_TIME_FIELDS.keys(), *COORDINATE_FIELDS.keys(),
@@ -413,7 +642,41 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self._validate_parameters(params, allowed)
             limit = self._parse_integer(params, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT)
             offset = self._parse_integer(params, "offset", 0, 0, 2_147_483_647)
-            clauses, values = self._ride_filters(params)
+            time_fields = {"start_time_from", "start_time_to"}
+            has_only_start_time_filters = (
+                bool(set(params) & time_fields)
+                and set(params) - {"limit", "offset"} <= time_fields
+            )
+            use_indexed_time_filter = has_only_start_time_filters
+            indexed_clauses: list[str] = []
+            indexed_values: list[object] = []
+            if has_only_start_time_filters:
+                for field, operator in (
+                    ("start_time_from", ">="),
+                    ("start_time_to", "<="),
+                ):
+                    value = self._single_parameter(params, field)
+                    if value is None:
+                        continue
+                    normalized = normalize_timestamp(value)
+                    if normalized is None:
+                        raise ValueError(f"{field} must be a valid timestamp.")
+                    if normalized < "2015-01-01":
+                        use_indexed_time_filter = False
+                    if field == "start_time_to" and " " not in value and "T" not in value:
+                        normalized = f"{normalized[:10]} 23:59:59.999999"
+                    indexed_clauses.append(f"r.start_time {operator} ?")
+                    indexed_values.append(normalized)
+                if (
+                    params.get("start_time_from")
+                    and params.get("start_time_to")
+                    and indexed_values[0] > indexed_values[-1]
+                ):
+                    raise ValueError("start_time_from must be on or before start_time_to.")
+            if use_indexed_time_filter:
+                clauses, values = indexed_clauses, indexed_values
+            else:
+                clauses, values = self._ride_filters(params)
             query = f"""
                 SELECT r.start_id, r.end_id, r.start_time, r.end_time,
                        r.bike_number, r.member_type, r.bike_type, r.zip_code,
@@ -442,24 +705,196 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             {"rides": rows[:limit], "limit": limit, "offset": offset, "has_more": has_more},
         )
 
+    def _connections(self, query_params: dict[str, list[str]]) -> None:
+        allowed = {"station_one", "station_two", "limit", "offset"}
+        try:
+            self._validate_parameters(query_params, allowed)
+            limit = self._parse_integer(query_params, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT)
+            offset = self._parse_integer(query_params, "offset", 0, 0, 2_147_483_647)
+            clauses: list[str] = []
+            values: list[object] = []
+            for field in ("station_one", "station_two"):
+                station_id = self._single_parameter(query_params, field)
+                if station_id is not None:
+                    clauses.append(f"{field} = ?")
+                    values.append(station_id)
+        except ValueError as error:
+            self._api_error(400, str(error))
+            return
+
+        try:
+            has_connections = self._load_rows(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'connections'",
+                (),
+            )
+            if not has_connections:
+                self._api_error(
+                    503,
+                    "The connections table is missing. Rebuild the database with "
+                    "'./pipeline --to-sql'.",
+                )
+                return
+            query = f"""
+                SELECT station_one, station_two, number_to_one, number_to_from
+                FROM connections
+                {self._where(clauses)}
+                ORDER BY station_one, station_two
+                LIMIT ? OFFSET ?
+            """
+            rows = self._load_rows(query, (*values, limit + 1, offset))
+        except sqlite3.Error as error:
+            print(f"Connection query failed: {error}")
+            self._api_error(500, "The connection query failed.")
+            return
+
+        has_more = len(rows) > limit
+        self._send_json(
+            200,
+            {
+                "connections": rows[:limit],
+                "limit": limit,
+                "offset": offset,
+                "has_more": has_more,
+            },
+        )
+
     def _network(self, query_params: dict[str, list[str]]) -> None:
         allowed = {
             *RIDE_FIELDS.keys(), *RIDE_TIME_FIELDS.keys(), *COORDINATE_FIELDS.keys(),
             "start_min_lat", "start_max_lat", "start_min_lng", "start_max_lng",
             "end_min_lat", "end_max_lat", "end_min_lng", "end_max_lng",
             "start_name", "end_name", "limit", "offset", "threshold",
+            "bbox_south", "bbox_north", "bbox_west", "bbox_east",
         }
         try:
             self._validate_parameters(query_params, allowed)
             limit = self._parse_integer(query_params, "limit", MAX_LIMIT, 1, MAX_LIMIT)
             offset = self._parse_integer(query_params, "offset", 0, 0, 2_147_483_647)
             threshold = self._parse_integer(query_params, "threshold", 1, 1, 2_147_483_647)
-            ride_clauses, values = self._ride_filters(query_params)
+            bbox_fields = ("bbox_south", "bbox_north", "bbox_west", "bbox_east")
+            bbox_values: list[float] = []
+            if any(field in query_params for field in bbox_fields):
+                if not all(field in query_params for field in bbox_fields):
+                    raise ValueError("All four bbox parameters must be supplied together.")
+                for field in bbox_fields:
+                    value = self._single_parameter(query_params, field)
+                    try:
+                        coordinate = float(value) if value is not None else float("nan")
+                    except ValueError as error:
+                        raise ValueError(f"{field} must be a number.") from error
+                    bbox_values.append(coordinate)
+                south, north, west, east = bbox_values
+                if not -90 <= south <= 90 or not -90 <= north <= 90:
+                    raise ValueError("bbox latitude values must be between -90 and 90.")
+                if not -180 <= west <= 180 or not -180 <= east <= 180:
+                    raise ValueError("bbox longitude values must be between -180 and 180.")
+                if south > north or west > east:
+                    raise ValueError("bbox minimum values must not exceed maximum values.")
+
+            time_fields = {"start_time_from", "start_time_to"}
+            non_ride_fields = {"limit", "offset", "threshold", *bbox_fields}
+            has_only_start_time_filters = (
+                bool(set(query_params) & time_fields)
+                and set(query_params) <= time_fields | non_ride_fields
+            )
+            ride_clauses: list[str] = []
+            values: list[object] = []
+            use_indexed_time_filter = has_only_start_time_filters
+            if has_only_start_time_filters:
+                for field, operator in (
+                    ("start_time_from", ">="),
+                    ("start_time_to", "<="),
+                ):
+                    value = self._single_parameter(query_params, field)
+                    if value is None:
+                        continue
+                    normalized = normalize_timestamp(value)
+                    if normalized is None:
+                        raise ValueError(f"{field} must be a valid timestamp.")
+                    # Preserve normalized comparisons for legacy non-ISO timestamps.
+                    if normalized < "2015-01-01":
+                        use_indexed_time_filter = False
+                    if field == "start_time_to" and " " not in value and "T" not in value:
+                        normalized = f"{normalized[:10]} 23:59:59.999999"
+                    ride_clauses.append(f"r.start_time {operator} ?")
+                    values.append(normalized)
+                if (
+                    query_params.get("start_time_from")
+                    and query_params.get("start_time_to")
+                    and values[0] > values[-1]
+                ):
+                    raise ValueError("start_time_from must be on or before start_time_to.")
+            if not use_indexed_time_filter:
+                ride_clauses, values = self._ride_filters(query_params)
         except ValueError as error:
             self._api_error(400, str(error))
             return
 
-        query = f"""
+        try:
+            has_connections = bool(
+                self._load_rows(
+                    "SELECT 1 FROM sqlite_master "
+                    "WHERE type = 'table' AND name = 'connections'",
+                    (),
+                )
+            )
+            if has_connections and not ride_clauses:
+                bbox_sql = ""
+                parameters: list[object] = [threshold]
+                if bbox_values:
+                    bbox_sql = """
+                        AND station_a.lat BETWEEN ? AND ?
+                        AND station_a."long" BETWEEN ? AND ?
+                        AND station_b.lat BETWEEN ? AND ?
+                        AND station_b."long" BETWEEN ? AND ?
+                    """
+                    south, north, west, east = bbox_values
+                    parameters.extend(
+                        (south, north, west, east, south, north, west, east)
+                    )
+                query = f"""
+                    SELECT
+                        edge.station_one AS station_a_id,
+                        station_a.name AS station_a_name,
+                        station_a.lat AS station_a_lat,
+                        station_a."long" AS station_a_lng,
+                        edge.station_two AS station_b_id,
+                        station_b.name AS station_b_name,
+                        station_b.lat AS station_b_lat,
+                        station_b."long" AS station_b_lng,
+                        edge.number_to_one + edge.number_to_from AS ride_count
+                    FROM connections AS edge
+                    JOIN stations AS station_a ON station_a.id = edge.station_one
+                    JOIN stations AS station_b ON station_b.id = edge.station_two
+                    WHERE edge.number_to_one + edge.number_to_from >= ?
+                      AND station_a.lat BETWEEN -90 AND 90
+                      AND station_a."long" BETWEEN -180 AND 180
+                      AND station_b.lat BETWEEN -90 AND 90
+                      AND station_b."long" BETWEEN -180 AND 180
+                      {bbox_sql}
+                    ORDER BY ride_count DESC, edge.station_one, edge.station_two
+                    LIMIT ? OFFSET ?
+                """
+                rows = self._load_rows(
+                    query,
+                    (*parameters, limit + 1, offset),
+                )
+            else:
+                if bbox_values:
+                    south, north, west, east = bbox_values
+                    ride_clauses.extend(
+                        (
+                            "ss.lat BETWEEN ? AND ?",
+                            'ss."long" BETWEEN ? AND ?',
+                            "es.lat BETWEEN ? AND ?",
+                            'es."long" BETWEEN ? AND ?',
+                        )
+                    )
+                    values.extend(
+                        (south, north, west, east, south, north, west, east)
+                    )
+                query = f"""
             WITH normalized_rides AS (
                 SELECT
                     CASE WHEN r.start_id < r.end_id
@@ -512,9 +947,11 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                AND AVG(station_b_lng) BETWEEN -180 AND 180
             ORDER BY ride_count DESC, station_a_id, station_b_id
             LIMIT ? OFFSET ?
-        """
-        try:
-            rows = self._load_rows(query, (*values, threshold, limit + 1, offset))
+                """
+                rows = self._load_rows(
+                    query,
+                    (*values, threshold, limit + 1, offset),
+                )
         except sqlite3.Error as error:
             print(f"Network query failed: {error}")
             self._api_error(500, "The network query failed.")

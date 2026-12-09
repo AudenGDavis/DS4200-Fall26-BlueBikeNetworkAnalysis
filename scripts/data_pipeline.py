@@ -112,25 +112,40 @@ def file_date(path: Path) -> tuple[int, int]:
     return year, month
 
 
-def discover_inputs(input_path: Path, output_path: Path) -> list[Path]:
-    if input_path.is_file():
-        if input_path.suffix.casefold() != ".csv":
-            raise PipelineError(f"input file must be a CSV: {input_path}")
-        candidates = [input_path]
-    elif input_path.is_dir():
-        candidates = [
-            path
-            for path in input_path.rglob("*")
-            if path.is_file() and path.suffix.casefold() == ".csv"
-        ]
-    else:
-        raise PipelineError(f"input path does not exist: {input_path}")
+def discover_inputs(input_paths: Path | list[Path], output_path: Path) -> list[Path]:
+    if isinstance(input_paths, Path):
+        input_paths = [input_paths]
+    if not input_paths:
+        raise PipelineError("at least one CSV file or directory must be supplied")
+
+    candidates: list[Path] = []
+    for input_path in input_paths:
+        if input_path.is_file():
+            if input_path.suffix.casefold() != ".csv":
+                raise PipelineError(f"input file must be a CSV: {input_path}")
+            candidates.append(input_path)
+        elif input_path.is_dir():
+            directory_candidates = [
+                path
+                for path in input_path.rglob("*")
+                if path.is_file() and path.suffix.casefold() == ".csv"
+            ]
+            if not directory_candidates:
+                raise PipelineError(f"no CSV inputs found under {input_path}")
+            candidates.extend(directory_candidates)
+        else:
+            raise PipelineError(f"input path does not exist: {input_path}")
 
     output_resolved = output_path.resolve()
-    candidates = [path for path in candidates if path.resolve() != output_resolved]
+    unique_candidates = {
+        path.resolve(): path
+        for path in candidates
+        if path.resolve() != output_resolved
+    }
+    candidates = list(unique_candidates.values())
     candidates.sort(key=lambda path: (file_date(path), str(path)), reverse=True)
     if not candidates:
-        raise PipelineError(f"no CSV inputs found under {input_path}")
+        raise PipelineError("no CSV inputs found in the supplied paths")
     return candidates
 
 
@@ -441,16 +456,16 @@ def make_temp_path(destination: Path) -> Path:
     return Path(handle.name)
 
 
-def build_database(input_path: Path, output_path: Path) -> Counter[str]:
-    input_path = input_path.resolve()
+def build_database(input_path: Path | list[Path], output_path: Path) -> Counter[str]:
+    input_paths = [input_path] if isinstance(input_path, Path) else input_path
     output_path = output_path.resolve()
-    if input_path == output_path:
+    if output_path in {path.resolve() for path in input_paths}:
         raise PipelineError("database output must not overwrite the CSV input")
     if output_path.suffix.casefold() == ".csv":
         raise PipelineError("database output must not use a .csv extension")
     if output_path.exists() and output_path.is_dir():
         raise PipelineError(f"database output path is a directory: {output_path}")
-    sources = discover_inputs(input_path, output_path)
+    sources = discover_inputs(input_paths, output_path)
     temp_path = make_temp_path(output_path)
     totals: Counter[str] = Counter()
     stations: dict[str, tuple[str | None, float | None, float | None]] = {}
@@ -469,6 +484,12 @@ def build_database(input_path: Path, output_path: Path) -> Counter[str]:
                 "start_id TEXT, end_id TEXT, start_time TEXT, end_time TEXT, "
                 "bike_number TEXT, member_type TEXT, bike_type TEXT, zip_code TEXT, "
                 "gender TEXT, birth_year INTEGER)"
+            )
+            connection.execute(
+                "CREATE TABLE connections ("
+                "station_one TEXT NOT NULL, station_two TEXT NOT NULL, "
+                "number_to_one INTEGER NOT NULL, number_to_from INTEGER NOT NULL, "
+                "PRIMARY KEY (station_one, station_two)) WITHOUT ROWID"
             )
 
             for file_number, source in enumerate(sources, start=1):
@@ -492,6 +513,20 @@ def build_database(input_path: Path, output_path: Path) -> Counter[str]:
                         file=sys.stderr,
                     )
 
+            connection.execute(
+                "INSERT INTO connections "
+                "(station_one, station_two, number_to_one, number_to_from) "
+                "SELECT "
+                "CASE WHEN start_id < end_id THEN start_id ELSE end_id END, "
+                "CASE WHEN start_id < end_id THEN end_id ELSE start_id END, "
+                "SUM(CASE WHEN start_id < end_id THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN start_id > end_id THEN 1 ELSE 0 END) "
+                "FROM rides "
+                "WHERE start_id IS NOT NULL AND start_id != '' "
+                "AND end_id IS NOT NULL AND end_id != '' "
+                "AND start_id != end_id "
+                "GROUP BY 1, 2"
+            )
             connection.execute("CREATE INDEX rides_start_time_idx ON rides (start_time)")
             connection.execute("CREATE INDEX rides_start_id_idx ON rides (start_id)")
             connection.execute("CREATE INDEX rides_end_id_idx ON rides (end_id)")
@@ -517,11 +552,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="build the SQLite database from CSV input",
     )
     parser.add_argument(
-        "input",
-        nargs="?",
+        "inputs",
+        nargs="*",
         type=Path,
-        default=ROOT / "data",
-        help="CSV file to process, or directory of CSV files (default: data/)",
+        default=[ROOT / "data"],
+        metavar="CSV_OR_DIR",
+        help="one or more CSV files or directories (default: data/)",
     )
     parser.add_argument(
         "--output",
@@ -536,7 +572,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        totals = build_database(args.input, args.output)
+        totals = build_database(args.inputs, args.output)
     except (PipelineError, OSError, sqlite3.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(

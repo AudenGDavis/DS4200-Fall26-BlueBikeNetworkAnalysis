@@ -10,13 +10,15 @@ library and builds a SQLite database at `build/bluebikes.sqlite`.
 ./pipeline --to-sql
 ```
 
-By default, the command scans CSV files under `data/`. To process one CSV
-instead, pass its path after the command. An optional output path can be
-provided for the SQLite database:
+By default, the command scans CSV files under `data/`. To process selected
+inputs instead, pass one or more CSV paths or directories after the command.
+All selected CSVs are compiled into the same database and processed newest
+first. An optional output path can be provided for the SQLite database:
 
 ```sh
 ./pipeline --to-sql data/2026/202610-bluebikes-tripdata.csv
 ./pipeline --to-sql data/2026/202610-bluebikes-tripdata.csv --output build/october.sqlite
+./pipeline --to-sql data/2026/202610-bluebikes-tripdata.csv data/2026/202609-bluebikes-tripdata.csv --output build/selected.sqlite
 ```
 
 Each run builds a fresh database and replaces the database at the output path.

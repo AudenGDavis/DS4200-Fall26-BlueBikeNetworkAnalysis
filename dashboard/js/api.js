@@ -44,8 +44,18 @@ BB.api = {
     return this.getJson(this.buildQuery("/api/station-counts", filters));
   },
 
+  async getPlaybackBins(filters = {}) {
+    return this.getJson(this.buildQuery("/api/playback-bins", filters));
+  },
+
   async getRides(filters = {}) {
     return this.getJson(this.buildQuery("/api/rides", filters));
+  },
+
+  async getConnections(filters = {}) {
+    return this.getJson(
+      this.buildQuery("/api/connections", { limit: 1000, ...filters })
+    );
   },
 
   async getNetwork(filters = {}, extraFilters = {}) {

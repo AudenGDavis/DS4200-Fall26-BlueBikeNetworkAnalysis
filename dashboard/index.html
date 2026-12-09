@@ -8,75 +8,40 @@
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-  <header class="app-header">
-    <h1>Bluebikes Network Analysis</h1>
-  </header>
-
-  <main class="layout">
-    <aside class="sidebar">
-      <section class="panel">
-        <h2 class="panel-title">Overlays</h2>
-        <p class="panel-description">Select any combination to layer them on the map.</p>
-        <div class="overlay-list" id="overlay-tabs" role="group" aria-label="Map overlays">
-          <div class="overlay-option">
-            <button type="button" data-overlay="explore" aria-pressed="false"
-              aria-expanded="false" aria-controls="explore-menu">Explore</button>
-            <div class="overlay-menu" id="explore-menu" hidden></div>
-          </div>
-          <div class="overlay-option">
-            <button type="button" data-overlay="network" aria-pressed="false"
-              aria-expanded="false" aria-controls="network-menu">Network</button>
-            <div class="overlay-menu" id="network-menu" hidden></div>
-          </div>
-          <div class="overlay-option">
-            <button type="button" data-overlay="voronoi" aria-pressed="false"
-              aria-expanded="false" aria-controls="voronoi-menu">Voronoi</button>
-            <div class="overlay-menu" id="voronoi-menu" hidden></div>
-          </div>
-          <div class="overlay-option">
-            <button type="button" data-overlay="playback" aria-pressed="false"
-              aria-expanded="false" aria-controls="playback-menu">Playback</button>
-            <div class="overlay-menu" id="playback-menu" hidden></div>
-          </div>
-        </div>
-      </section>
-
-      <section class="panel">
-        <h2 class="panel-title">Local data server</h2>
-        <form id="server-connection-form">
-          <label for="server-port">Port</label>
-          <div class="server-connection-row">
-            <input id="server-port" name="port" type="number" min="1" max="65535" required>
-            <button type="submit">Connect</button>
-          </div>
-          <p id="server-status" class="server-status" role="status" aria-live="polite">
-            Not connected
-          </p>
-        </form>
-      </section>
-
+  <main class="map-shell">
+    <aside class="feature-menu" aria-label="Dashboard features">
+      <h1>Bluebikes</h1>
+      <p class="menu-label">Features</p>
+      <div class="feature-buttons">
+        <button type="button" class="feature-button" data-feature="explore"
+          aria-pressed="false">Explore</button>
+        <div id="feature-controls" hidden></div>
+        <button type="button" class="feature-button" data-feature="network"
+          aria-pressed="false">Network</button>
+        <div id="network-controls" hidden></div>
+        <button type="button" class="feature-button" data-feature="voronoi"
+          aria-pressed="false">Voronoi</button>
+        <div id="voronoi-controls" hidden></div>
+        <button type="button" class="feature-button" data-feature="playback"
+          aria-pressed="false">Playback</button>
+        <div id="playback-controls" hidden></div>
+      </div>
+      <p id="map-status" role="status" aria-live="polite">Loading map…</p>
+      <p id="feature-status" role="status" aria-live="polite">
+        Choose one or more features to explore the map.
+      </p>
     </aside>
-
-    <div class="map-wrap">
-      <div id="map"></div>
-    </div>
+    <div id="map" role="application" aria-label="Map of the Boston area"></div>
   </main>
 
-  <!-- Libraries -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
-
-  <!-- Data -->
+  <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
   <script src="js/api.js"></script>
   <script src="js/station-utils.js"></script>
-
-  <!-- Overlays: each registers itself as BB.overlays.<name> -->
   <script src="js/overlays/explore.js"></script>
   <script src="js/overlays/network.js"></script>
   <script src="js/overlays/voronoi.js"></script>
   <script src="js/overlays/playback.js"></script>
-
-  <!-- App shell (last) -->
   <script src="js/main.js"></script>
 </body>
 </html>

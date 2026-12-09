@@ -1,13 +1,18 @@
 window.BB = window.BB || {};
 BB.overlays = BB.overlays || {};
 
-const voronoiInstances = new WeakMap();
-
 BB.overlays.voronoi = {
   enable(ctx) {
+    if (!window.d3?.Delaunay || !BB.stationUtils?.mergeNearbyStations) {
+      throw new Error("Voronoi dependencies failed to load.");
+    }
+
+    const voronoiPane =
+      ctx.map.getPane("voronoiPane") || ctx.map.createPane("voronoiPane");
+    // Keep cells below network lines and station markers.
+    voronoiPane.style.zIndex = "300";
     const layer = L.layerGroup().addTo(ctx.map);
-    const instance = { active: true, layer, renderRegions: null };
-    voronoiInstances.set(ctx, instance);
+    let active = true;
 
     const legend = document.createElement("div");
     legend.className = "voronoi-legend";
@@ -92,7 +97,7 @@ BB.overlays.voronoi = {
     }
 
     function renderRegions() {
-      if (!instance.active || !stations.length) return;
+      if (!active || !stations.length) return;
 
       const size = ctx.map.getSize();
       if (size.x <= 0 || size.y <= 0) {
@@ -125,6 +130,7 @@ BB.overlays.voronoi = {
             weight: 0.7,
             fillColor: color(group.total_rides),
             fillOpacity: 0.28,
+            pane: "voronoiPane",
           });
           polygon.bindTooltip(stationDetails(group), {
             sticky: true,
@@ -149,12 +155,13 @@ BB.overlays.voronoi = {
     }
 
     async function loadStations() {
-      status.textContent = "Loading station locations...";
+      status.classList.remove("is-error");
+      status.textContent = "Loading station locations and traffic...";
       try {
-        const result = await ctx.api.getStations();
-        if (!instance.active) return;
+        const result = await ctx.api.getStationCounts({ limit: 10000 });
+        if (!active) return;
         if (!Array.isArray(result.stations)) {
-          throw new Error("The station API returned an invalid response.");
+          throw new Error("The station-count API returned an invalid response.");
         }
         stations = result.stations.filter((station) =>
           Number.isFinite(station.lat)
@@ -169,26 +176,23 @@ BB.overlays.voronoi = {
         }
         renderRegions();
       } catch (error) {
-        if (!instance.active) return;
+        if (!active) return;
         console.error("Could not load station locations for Voronoi.", error);
         status.textContent = `Could not load station locations: ${error.message}`;
         status.classList.add("is-error");
       }
     }
 
-    instance.renderRegions = renderRegions;
-    ctx.map.on("moveend resize", instance.renderRegions);
+    ctx.map.on("moveend resize", renderRegions);
     loadStations();
-  },
 
-  disable(ctx) {
-    const instance = voronoiInstances.get(ctx);
-    if (instance) {
-      instance.active = false;
-      ctx.map.off("moveend resize", instance.renderRegions);
-      instance.layer.remove();
-      voronoiInstances.delete(ctx);
-    }
-    ctx.controls.replaceChildren();
+    return {
+      disable() {
+        active = false;
+        ctx.map.off("moveend resize", renderRegions);
+        layer.remove();
+        ctx.controls.replaceChildren();
+      },
+    };
   },
 };

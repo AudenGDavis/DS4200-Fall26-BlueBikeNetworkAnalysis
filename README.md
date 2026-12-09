@@ -1,6 +1,12 @@
 # DS4200-Fall26-BlueBikeNetworkAnalysis
 
 The goal if this project is to analyze Bluebikes rides in the Boston area. The is made possible by the enormous public dataset of all bluebike rides going back more than a decade. The project contains a dashboard that allows the users to analyize the data in many helpful and interesting ways, primary as overlays 
+
+**Current dashboard state:** the page has a map and feature menu. Explore and
+Network can be enabled independently or together; Voronoi and Ride Playback
+are being rebuilt.
+The descriptions below summarize the intended overlay features.
+
 - **Explore Overlay:** users can see station locations sized by ride activity and colored by recorded winter activity share. Winter ride activity is an indicator of seasonality, not an official station operating calendar.
 - **Network Overlay:** Shows one connection per station pair, combining rides in both directions. Set a minimum ride-count threshold to control which connections render; line width scales with total traffic.
 - **Voronoi Overlay**: Partitions the current map view into regions nearest to each station, merges records within 70 meters, and colors cells by recorded trip volume.
@@ -12,17 +18,20 @@ Ride data is published as CSV files inside ZIP archives. `*` marks fields added;
 
 ## Build the data pipeline
 
-Build a SQLite database containing normalized `rides` and `stations` tables:
+Build a SQLite database containing normalized `rides` and `stations` tables,
+plus directional station connections:
 
 ```sh
 ./pipeline --to-sql
 ```
 
 By default, the command processes CSVs under `data/`, newest first, and writes
-`build/bluebikes.sqlite`. Pass a CSV path to process only that file:
+`build/bluebikes.sqlite`. Pass one or more CSV paths or directories to compile
+only those inputs together; they are processed newest first:
 
 ```sh
 ./pipeline --to-sql data/2026/202610-bluebikes-tripdata.csv
+./pipeline --to-sql data/2026/202610-bluebikes-tripdata.csv data/2026/202609-bluebikes-tripdata.csv
 ```
 
 The `stations` table contains `id`, `name`, `long`, and `lat`. The `rides`
@@ -34,6 +43,10 @@ unrecognized genders are null; gender values are normalized to lowercase
 `male`/`female` (`1`/`Male` → `male`, `2`/`Female` → `female`). Missing birth
 years are `0`, and unspecified bike types are `classic`. See
 [MANUAL.md](./MANUAL.md) for details.
+
+The `connections` table stores one row per station pair in lexical station-ID
+order. `number_to_one` counts rides from `station_one` to `station_two`, and
+`number_to_from` counts rides in the reverse direction.
 
 ### 2011–2014 · Legacy trip format
 
